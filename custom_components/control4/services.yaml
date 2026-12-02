@@ -1,9 +1,118 @@
 send_alarm_keystrokes:
+  name: Send alarm keystrokes
   description: Sends keystrokes to the virtual keypad of an alarm control panel.
   fields:
     entity_id:
-      description: Name(s) of the entities to send keystrokes to.
-      example: "alarm_control_panel.partition_1"
+      name: Entity
+      description: Name(s) of the alarm control panel entities to send keystrokes to.
+      example: "alarm_control_panel.main"
     keystrokes:
-      description: String of keystrokes.
+      name: Keystrokes
+      description: String of keystrokes to send.
       example: "*101#"
+
+press_keypad_button:
+  name: Press keypad button
+  description: Press, release, or tap a button on a Control4 keypad (e.g. Lutron HomeWorks QS keypad).
+  fields:
+    item_id:
+      name: Keypad Item ID
+      description: Control4 Director item ID of the keypad device.
+      required: true
+      example: 86
+      selector:
+        number:
+          min: 1
+          mode: box
+    button_number:
+      name: Button Number
+      description: Button number on the keypad (1-38).
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 38
+          mode: box
+    action:
+      name: Action
+      description: Whether to press, release, or tap (press + release) the button.
+      default: "press"
+      selector:
+        select:
+          options:
+            - "press"
+            - "release"
+            - "tap"
+    config_entry_id:
+      name: Config Entry ID
+      description: Optional Control4 config entry ID when multiple controllers are configured.
+
+set_keypad_led:
+  name: Set keypad LED
+  description: Set the LED state for a button on a Control4 keypad.
+  fields:
+    item_id:
+      name: Keypad Item ID
+      description: Control4 Director item ID of the keypad device.
+      required: true
+      example: 86
+      selector:
+        number:
+          min: 1
+          mode: box
+    led_number:
+      name: LED Number
+      description: LED number on the keypad (1-38).
+      required: true
+      example: 1
+      selector:
+        number:
+          min: 1
+          max: 38
+          mode: box
+    state:
+      name: LED State
+      description: Desired LED state.
+      required: true
+      example: "On"
+      selector:
+        select:
+          options:
+            - "Off"
+            - "On"
+            - "Normal Flash"
+            - "Rapid Flash"
+    config_entry_id:
+      name: Config Entry ID
+      description: Optional Control4 config entry ID when multiple controllers are configured.
+
+send_command:
+  name: Send Director command
+  description: Send a raw Control4 Director command to any item ID.
+  fields:
+    item_id:
+      name: Item ID
+      description: Control4 Director item ID.
+      required: true
+      example: 3
+      selector:
+        number:
+          min: 1
+          mode: box
+    command:
+      name: Command
+      description: Director command name.
+      required: true
+      example: "ACTIVATE_SCENE"
+      selector:
+        text:
+    params:
+      name: Parameters
+      description: Dictionary of command parameters (tParams).
+      example: '{"SCENE_ID": 0}'
+      selector:
+        object:
+    config_entry_id:
+      name: Config Entry ID
+      description: Optional Control4 config entry ID when multiple controllers are configured.
