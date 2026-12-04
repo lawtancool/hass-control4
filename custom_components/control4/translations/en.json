@@ -1,36 +1,56 @@
 {
-    "config": {
-        "abort": {
-            "already_configured": "Device is already configured"
-        },
-        "error": {
-            "cannot_connect": "Failed to connect",
-            "invalid_auth": "Invalid authentication",
-            "unknown": "Unexpected error"
-        },
-        "step": {
-            "user": {
-                "data": {
-                    "host": "IP Address",
-                    "password": "Password",
-                    "username": "Username"
-                },
-                "description": "Please enter your Control4 account details and the IP address of your local controller."
-            }
-        }
+  "config": {
+    "abort": {
+      "already_configured": "Device is already configured",
+      "reauth_successful": "Re-authentication was successful",
+      "reconfigure_successful": "Re-configuration was successful",
+      "unique_id_mismatch": "The authenticated Control4 controller does not match the configured controller."
     },
-    "options": {
-      "step": {
-        "init": {
-          "data": {
-            "scan_interval": "Seconds between updates (media player only)",
-            "alarm_home_mode": "Alarm arm home mode name",
-            "alarm_away_mode": "Alarm arm away mode name",
-            "alarm_night_mode": "Alarm arm night mode name",
-            "alarm_custom_bypass_mode": "Alarm arm custom bypass mode name",
-            "alarm_vacation_mode": "Alarm arm vacation mode name"
-          }
+    "error": {
+      "cannot_connect": "Failed to connect",
+      "invalid_auth": "Invalid authentication",
+      "reauth_failed": "Unable to locate existing Control4 configuration entry.",
+      "unknown": "Unexpected error"
+    },
+    "step": {
+      "user": {
+        "data": {
+          "host": "IP address",
+          "password": "Password",
+          "username": "Username"
+        },
+        "description": "Please enter your Control4 account details and the IP address of your local controller."
+      },
+      "reconfigure": {
+        "data": {
+          "host": "IP address",
+          "password": "Password",
+          "username": "Username"
+        },
+        "description": "Update the IP address or Control4 account credentials for your controller."
+      },
+      "user_reauth": {
+        "data": {
+          "host": "IP address",
+          "password": "Password",
+          "username": "Username"
+        },
+        "description": "Please reenter your Control4 account details and the IP address of your local controller."
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "scan_interval": "Seconds between updates (media player only)",
+          "alarm_home_mode": "Alarm arm home mode name",
+          "alarm_away_mode": "Alarm arm away mode name",
+          "alarm_night_mode": "Alarm arm night mode name",
+          "alarm_custom_bypass_mode": "Alarm arm custom bypass mode name",
+          "alarm_vacation_mode": "Alarm arm vacation mode name"
         }
       }
     }
+  }
 }
