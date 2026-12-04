@@ -102,10 +102,12 @@ from custom_components.control4.fan import Control4Fan
 from custom_components.control4.light import Control4Light
 from custom_components.control4.lock import Control4Lock
 from custom_components.control4.media_player import (
+    CONTROL4_CURRENT_AUDIO_DEVICE,
     CONTROL4_CURRENT_AUDIO_PATH,
     CONTROL4_MEDIA_INFO,
     CONTROL4_MUTED_STATE,
     CONTROL4_POWER_STATE,
+    CONTROL4_QUEUE_STATUS_V2,
     CONTROL4_VOLUME_STATE,
     Control4AudioOutput,
     Control4Room,
@@ -331,14 +333,61 @@ async def test_media_player_handles_negative_volume_empty_mediainfo_and_tunein()
     assert kitchen.media_title == "Mendelssohn Symphony No.4"
     assert kitchen.media_image_url == "http://cdn.tunein.com/classic.jpg"
 
-    # TURN_ON falls back to first source cleanly
+    # TURN_ON falls back to first playable concrete source cleanly (sync + BadToken retry)
     coord.async_request_refresh = AsyncMock()
-    with patch.object(kitchen, "_create_api_object") as mock_api:
-        mock_room = MagicMock()
-        mock_room.set_audio_source = AsyncMock()
-        mock_api.return_value = mock_room
-        await kitchen.async_turn_on()
-        mock_room.set_audio_source.assert_awaited_once_with(15)
+    director = entry_data[CONF_DIRECTOR]
+    await kitchen.async_turn_on()
+    director.send_post_request.assert_awaited_with(
+        "/api/v1/items/30/commands",
+        "SELECT_AUDIO_DEVICE",
+        {"deviceid": 15},
+        is_async=False,
+    )
+
+    # QUEUE_STATUS_V2 Pause transitions state to PAUSED so play/pause resumes with PLAY
+    coord.data[100002] = {
+        CONTROL4_QUEUE_STATUS_V2: {
+            "queues": {
+                "queue": [
+                    {
+                        "id": 10012,
+                        "owner": 30,
+                        "state": "Pause",
+                        "rooms": {"id": 30},
+                    }
+                ]
+            }
+        }
+    }
+    assert kitchen.state == MediaPlayerState.PAUSED
+    director.send_post_request.reset_mock()
+    await kitchen.async_media_play_pause()
+    director.send_post_request.assert_awaited_with(
+        "/api/v1/items/30/commands", "PLAY", {}, is_async=False
+    )
+
+    # Volume, mute, and room off execute synchronously with BadToken retry
+    director.send_post_request.reset_mock()
+    await kitchen.async_set_volume_level(0.35)
+    await kitchen.async_mute_volume(True)
+    await kitchen.async_turn_off()
+    assert director.send_post_request.await_args_list == [
+        (("/api/v1/items/30/commands", "SET_VOLUME_LEVEL", {"LEVEL": 35}), {"is_async": False}),
+        (("/api/v1/items/30/commands", "MUTE_ON", {}), {"is_async": False}),
+        (("/api/v1/items/30/commands", "ROOM_OFF", {}), {"is_async": False}),
+    ]
+
+    # TURN_ON skips virtual Digital Media (100002) when another concrete source exists
+    dm = _RoomSource({_SourceType.AUDIO}, 100002, "Digital Media")
+    dining = Control4Room(hass, entry, entry_data, coord, "Dining", 29, {}, {100002: dm, 15: tunein}, False, {})
+    director.send_post_request.reset_mock()
+    await dining.async_turn_on()
+    director.send_post_request.assert_awaited_with(
+        "/api/v1/items/29/commands",
+        "SELECT_AUDIO_DEVICE",
+        {"deviceid": 15},
+        is_async=False,
+    )
 
 
 # --- 3. Binary Sensor reconnect & Alarm Zone single-callback coordinator ---
@@ -869,16 +918,31 @@ async def test_controller_audio_outputs_track_physical_matrix_streams():
     assert out2.extra_state_attributes["connected_to_input"] == "Audio Input 2"
     assert out2.extra_state_attributes["routed_rooms"] == ["Kitchen"]
 
-    # Pause command routes cleanly to Kitchen (room 30)
+    # Pause command routes cleanly to Kitchen (room 30) synchronously
     await out2.async_media_pause()
     director.send_post_request.assert_awaited_with(
-        "/api/v1/items/30/commands", "PAUSE", {}
+        "/api/v1/items/30/commands", "PAUSE", {}, is_async=False
     )
 
-    # Stop command sends STOP and ROOM_OFF so live streams (e.g. TuneIn) stop and release the output
+    # QUEUE_STATUS_V2 Pause reports PAUSED so play/pause sends PLAY
+    coord.data[30][CONTROL4_CURRENT_AUDIO_DEVICE] = 100002
+    coord.data[100002] = {
+        CONTROL4_QUEUE_STATUS_V2: {
+            "queues": {"queue": {"id": 10012, "owner": 30, "state": "Pause", "rooms": {"id": 30}}}
+        }
+    }
+    assert out2.state == MediaPlayerState.PAUSED
     director.send_post_request.reset_mock()
-    await out2.async_media_stop()
+    await out2.async_media_play_pause()
+    director.send_post_request.assert_awaited_with(
+        "/api/v1/items/30/commands", "PLAY", {}, is_async=False
+    )
+
+    # Stop and Turn Off send STOP and ROOM_OFF so live streams (e.g. TuneIn) stop and release the output
+    assert MediaPlayerEntityFeature.TURN_OFF in out2.supported_features
+    director.send_post_request.reset_mock()
+    await out2.async_turn_off()
     assert director.send_post_request.await_args_list == [
-        (("/api/v1/items/30/commands", "STOP", {}), {}),
-        (("/api/v1/items/30/commands", "ROOM_OFF", {}), {}),
+        (("/api/v1/items/30/commands", "STOP", {}), {"is_async": False}),
+        (("/api/v1/items/30/commands", "ROOM_OFF", {}), {"is_async": False}),
     ]

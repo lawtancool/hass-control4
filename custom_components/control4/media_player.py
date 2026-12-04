@@ -48,6 +48,7 @@ from .const import (
     DOMAIN,
 )
 from .director_utils import (
+    async_send_item_command,
     call_director_with_retry,
     director_get_entry_variables,
     parse_c4_bool,
@@ -69,6 +70,8 @@ CONTROL4_PLAYING = "PLAYING"
 CONTROL4_PAUSED = "PAUSED"
 CONTROL4_STOPPED = "STOPPED"
 CONTROL4_MEDIA_INFO = "CURRENT MEDIA INFO"
+CONTROL4_QUEUE_STATUS = "QUEUE_STATUS"
+CONTROL4_QUEUE_STATUS_V2 = "QUEUE_STATUS_V2"
 
 VARIABLES_OF_INTEREST = {
     CONTROL4_POWER_STATE,
@@ -84,6 +87,8 @@ VARIABLES_OF_INTEREST = {
     CONTROL4_PLAYING,
     CONTROL4_PAUSED,
     CONTROL4_STOPPED,
+    CONTROL4_QUEUE_STATUS,
+    CONTROL4_QUEUE_STATUS_V2,
 }
 
 _PHYSICAL_AUDIO_OUT_CLASSES = {
@@ -159,6 +164,79 @@ def _parse_audio_path_hops(path_xml: Any) -> list[tuple[int, int]]:
     return hops
 
 
+def _extract_queue_room_ids(queue_entry: dict[str, Any]) -> set[int]:
+    """Extract room IDs attached to a Digital Media QUEUE_STATUS / QUEUE_STATUS_V2 entry."""
+    room_ids: set[int] = set()
+    rooms = queue_entry.get("rooms")
+    raw_ids: list[Any] = []
+    if isinstance(rooms, dict):
+        val = rooms.get("id")
+        if isinstance(val, list):
+            raw_ids.extend(val)
+        elif val is not None:
+            raw_ids.append(val)
+    elif isinstance(rooms, list):
+        for item in rooms:
+            if isinstance(item, dict) and item.get("id") is not None:
+                raw_ids.append(item["id"])
+            elif item is not None:
+                raw_ids.append(item)
+    if not raw_ids and queue_entry.get("owner") is not None:
+        raw_ids.append(queue_entry["owner"])
+    for raw in raw_ids:
+        try:
+            room_ids.add(int(raw))
+        except (TypeError, ValueError):
+            continue
+    return room_ids
+
+
+def _parse_queue_state_for_room(
+    coordinator_data: dict[int, dict[str, Any]] | None,
+    room_id: int,
+    preferred_item_id: int | None = None,
+) -> MediaPlayerState | None:
+    """Resolve playback state for ``room_id`` from Digital Media QUEUE_STATUS_V2 / QUEUE_STATUS."""
+    if not coordinator_data:
+        return None
+    item_ids: list[int] = []
+    if preferred_item_id is not None and preferred_item_id in coordinator_data:
+        item_ids.append(preferred_item_id)
+    for item_id in coordinator_data:
+        if item_id != preferred_item_id:
+            item_ids.append(item_id)
+
+    for var_name in (CONTROL4_QUEUE_STATUS_V2, CONTROL4_QUEUE_STATUS):
+        for item_id in item_ids:
+            item_vars = coordinator_data.get(item_id)
+            if not isinstance(item_vars, dict):
+                continue
+            raw_status = item_vars.get(var_name)
+            if not isinstance(raw_status, dict):
+                continue
+            queues_container = raw_status.get("queues")
+            if not isinstance(queues_container, dict):
+                continue
+            raw_queues = queues_container.get("queue")
+            if isinstance(raw_queues, dict):
+                queue_list = [raw_queues]
+            elif isinstance(raw_queues, list):
+                queue_list = [q for q in raw_queues if isinstance(q, dict)]
+            else:
+                continue
+            for queue_entry in queue_list:
+                if room_id not in _extract_queue_room_ids(queue_entry):
+                    continue
+                state_str = str(queue_entry.get("state") or "").strip().lower()
+                if state_str in ("play", "playing"):
+                    return MediaPlayerState.PLAYING
+                if state_str in ("pause", "paused"):
+                    return MediaPlayerState.PAUSED
+                if state_str in ("stop", "stopped"):
+                    return MediaPlayerState.ON
+    return None
+
+
 async def _discover_controller_audio_outputs(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -222,6 +300,7 @@ async def _discover_controller_audio_outputs(
                 continue
             outputs.append(
                 Control4AudioOutput(
+                    hass,
                     entry,
                     entry_data,
                     coordinator,
@@ -407,6 +486,7 @@ class Control4Room(Control4CoordinatorEntity, RestoreEntity, MediaPlayerEntity):
             entry_id=entry.entry_id,
         )
         self.hass = hass
+        self._entry = entry
         self._attr_entity_registry_enabled_default = not room_hidden
         self._id_to_parent = id_to_parent
         self._sources = sources
@@ -548,7 +628,10 @@ class Control4Room(Control4CoordinatorEntity, RestoreEntity, MediaPlayerEntity):
                 if parse_c4_bool(current_data.get(CONTROL4_STOPPED)):
                     return MediaPlayerState.ON
             current_source = self._id_to_parent.get(current_source)
-        return None
+        # Digital Media sources (TuneIn, Spotify, AirPlay, My Music) track playback
+        # in QUEUE_STATUS_V2 / QUEUE_STATUS rather than PLAYING/PAUSED/STOPPED variables.
+        media_dev = self._get_device_from_variable(CONTROL4_CURRENT_AUDIO_DEVICE)
+        return _parse_queue_state_for_room(self.coordinator.data, self._idx, media_dev)
 
     @cached_property
     def device_class(self) -> MediaPlayerDeviceClass | None:
@@ -688,6 +771,19 @@ class Control4Room(Control4CoordinatorEntity, RestoreEntity, MediaPlayerEntity):
             return None
         return sorted(self._sources[current_source].group_members)
 
+    async def _send_room_command(
+        self, command: str, params: dict[str, Any] | None = None
+    ) -> None:
+        """Send a synchronous Director command to this room with BadToken retry."""
+        await async_send_item_command(
+            self.hass,
+            self._entry,
+            self._idx,
+            command,
+            params,
+            is_async=False,
+        )
+
     async def async_select_source(self, source: str) -> None:
         """Select a new source."""
         current_source = self._get_current_playing_device_id()
@@ -696,12 +792,10 @@ class Control4Room(Control4CoordinatorEntity, RestoreEntity, MediaPlayerEntity):
         for avail_source in self._sources.values():
             if avail_source.name == source:
                 audio_only = _SourceType.VIDEO not in avail_source.source_type
-                if audio_only:
-                    await self._create_api_object().set_audio_source(avail_source.idx)
-                else:
-                    await self._create_api_object().set_video_and_audio_source(
-                        avail_source.idx
-                    )
+                await self._send_room_command(
+                    "SELECT_AUDIO_DEVICE" if audio_only else "SELECT_VIDEO_DEVICE",
+                    {"deviceid": avail_source.idx},
+                )
                 self._last_source = avail_source.name
                 if self.entity_id:
                     avail_source.group_members.add(self.entity_id)
@@ -710,13 +804,19 @@ class Control4Room(Control4CoordinatorEntity, RestoreEntity, MediaPlayerEntity):
         await self.coordinator.async_request_refresh()
 
     async def async_turn_on(self) -> None:
-        """Turn on the room by selecting the last used (or first available) source."""
+        """Turn on the room by selecting the last used (or first playable) source."""
         target = self._last_source
         if not target or target not in self.source_list:
             sources = self.source_list
             if not sources:
                 return
-            target = sources[0]
+            # Avoid selecting the virtual Digital Media container when a concrete source exists.
+            concrete = [
+                src.name
+                for src in self._sources.values()
+                if src.idx != 100002 and src.name.lower() != "digital media"
+            ]
+            target = concrete[0] if concrete else sources[0]
         await self.async_select_source(target)
 
     async def async_join_players(self, group_members: list[str]) -> None:
@@ -735,45 +835,43 @@ class Control4Room(Control4CoordinatorEntity, RestoreEntity, MediaPlayerEntity):
 
     async def async_turn_off(self) -> None:
         """Turn off the room."""
-        await self._create_api_object().set_room_off()
+        await self._send_room_command("ROOM_OFF")
         await self.coordinator.async_request_refresh()
 
     async def async_mute_volume(self, mute: bool) -> None:
         """Mute or unmute the room."""
-        if mute:
-            await self._create_api_object().set_mute_on()
-        else:
-            await self._create_api_object().set_mute_off()
+        await self._send_room_command("MUTE_ON" if mute else "MUTE_OFF")
         await self.coordinator.async_request_refresh()
 
     async def async_set_volume_level(self, volume: float) -> None:
         """Set room volume, 0-1 scale."""
-        await self._create_api_object().set_volume(int(round(volume * 100)))
+        level = max(0, min(100, int(round(volume * 100))))
+        await self._send_room_command("SET_VOLUME_LEVEL", {"LEVEL": level})
         await self.coordinator.async_request_refresh()
 
     async def async_volume_up(self) -> None:
         """Increase the volume by 1."""
-        await self._create_api_object().set_increment_volume()
+        await self._send_room_command("PULSE_VOL_UP")
         await self.coordinator.async_request_refresh()
 
     async def async_volume_down(self) -> None:
         """Decrease the volume by 1."""
-        await self._create_api_object().set_decrement_volume()
+        await self._send_room_command("PULSE_VOL_DOWN")
         await self.coordinator.async_request_refresh()
 
     async def async_media_pause(self) -> None:
         """Issue a pause command."""
-        await self._create_api_object().set_pause()
+        await self._send_room_command("PAUSE")
         await self.coordinator.async_request_refresh()
 
     async def async_media_play(self) -> None:
         """Issue a play command."""
-        await self._create_api_object().set_play()
+        await self._send_room_command("PLAY")
         await self.coordinator.async_request_refresh()
 
     async def async_media_stop(self) -> None:
         """Issue a stop command."""
-        await self._create_api_object().set_stop()
+        await self._send_room_command("STOP")
         await self.coordinator.async_request_refresh()
 
 
@@ -794,10 +892,12 @@ class Control4AudioOutput(
         MediaPlayerEntityFeature.PLAY
         | MediaPlayerEntityFeature.PAUSE
         | MediaPlayerEntityFeature.STOP
+        | MediaPlayerEntityFeature.TURN_OFF
     )
 
     def __init__(
         self,
+        hass: HomeAssistant,
         entry: ConfigEntry,
         entry_data: dict[str, Any],
         coordinator: DataUpdateCoordinator[dict[int, dict[str, Any]]],
@@ -808,6 +908,7 @@ class Control4AudioOutput(
         id_to_parent: dict[int, int],
     ) -> None:
         super().__init__(coordinator)
+        self._hass = hass
         self._entry = entry
         self._entry_data = entry_data
         self._controller_id = int(controller_item["id"])
@@ -908,6 +1009,14 @@ class Control4AudioOutput(
                 if parse_c4_bool(cur.get(CONTROL4_STOPPED)):
                     return MediaPlayerState.ON
             dev_id = self._id_to_parent.get(dev_id)
+        primary = self._primary_room_data()
+        if primary:
+            room_id, room_vars = primary
+            try:
+                audio_dev = int(room_vars.get(CONTROL4_CURRENT_AUDIO_DEVICE) or 0) or None
+            except (TypeError, ValueError):
+                audio_dev = None
+            return _parse_queue_state_for_room(data, room_id, audio_dev)
         return None
 
     @property
@@ -993,16 +1102,22 @@ class Control4AudioOutput(
         }
 
     async def _send_to_active_rooms(self, action: str) -> None:
-        director = self._entry_data[CONF_DIRECTOR]
         for room_id in self._active_routed_room_ids():
-            room = C4Room(director, room_id)
             if action == "play":
-                await room.set_play()
+                await async_send_item_command(
+                    self._hass, self._entry, room_id, "PLAY", {}, is_async=False
+                )
             elif action == "pause":
-                await room.set_pause()
+                await async_send_item_command(
+                    self._hass, self._entry, room_id, "PAUSE", {}, is_async=False
+                )
             elif action == "stop":
-                await room.set_stop()
-                await room.set_room_off()
+                await async_send_item_command(
+                    self._hass, self._entry, room_id, "STOP", {}, is_async=False
+                )
+                await async_send_item_command(
+                    self._hass, self._entry, room_id, "ROOM_OFF", {}, is_async=False
+                )
         await self.coordinator.async_request_refresh()
 
     async def async_media_play(self) -> None:
@@ -1012,6 +1127,9 @@ class Control4AudioOutput(
         await self._send_to_active_rooms("pause")
 
     async def async_media_stop(self) -> None:
+        await self._send_to_active_rooms("stop")
+
+    async def async_turn_off(self) -> None:
         await self._send_to_active_rooms("stop")
 
     async def async_media_play_pause(self) -> None:
