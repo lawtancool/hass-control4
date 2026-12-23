@@ -61,7 +61,7 @@ from .const import (
     RETRY_BACKOFF_MAX_SEC,
     SCHEDULE_REFRESH_ADVANCE_SEC,
 )
-from .director_utils import director_get_entry_variables
+from .director_utils import director_all_variables, director_get_entry_variables
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -159,7 +159,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry_data[CONF_CONFIG_LISTENER] = entry.add_update_listener(update_listener)
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    async with director_all_variables(hass, entry):
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     return True
 
@@ -320,24 +321,25 @@ class C4WebsocketConnectionTracker:
         by_item = {}
         for item_id, callback in self._callbacks():
             by_item.setdefault(item_id, []).append(callback)
-        for item_id, callbacks in by_item.items():
-            try:
-                item_attributes = await director_get_entry_variables(
-                    self.hass, self.entry, item_id
-                )
-            except Exception:  # noqa: BLE001
-                _LOGGER.warning("Could not refresh Control4 item %s after reconnecting", item_id, exc_info=True)
-                continue
-            message = {
-                "evtName": "OnDataToUI",
-                "iddevice": item_id,
-                "data": item_attributes,
-            }
-            for callback in callbacks:
+        async with director_all_variables(self.hass, self.entry):
+            for item_id, callbacks in by_item.items():
                 try:
-                    await callback(item_id, message)
+                    item_attributes = await director_get_entry_variables(
+                        self.hass, self.entry, item_id
+                    )
                 except Exception:  # noqa: BLE001
-                    _LOGGER.warning("Control4 item %s refresh callback failed", item_id, exc_info=True)
+                    _LOGGER.warning("Could not refresh Control4 item %s after reconnecting", item_id, exc_info=True)
+                    continue
+                message = {
+                    "evtName": "OnDataToUI",
+                    "iddevice": item_id,
+                    "data": item_attributes,
+                }
+                for callback in callbacks:
+                    try:
+                        await callback(item_id, message)
+                    except Exception:  # noqa: BLE001
+                        _LOGGER.warning("Control4 item %s refresh callback failed", item_id, exc_info=True)
 
     async def disconnect_callback(self) -> None:
         """Detect a Websocket connection loss."""
