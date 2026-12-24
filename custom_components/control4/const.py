@@ -48,6 +48,6 @@ SERVICE_FIELD_ITEM_ID = "item_id"
 
 def is_relay_proxy(proxy: str | None) -> bool:
     """Return whether a proxy is a relay, like relaysingle_relay_c4."""
-    return bool(proxy) and (
+    return isinstance(proxy, str) and (
         proxy.startswith("relaysingle_") or proxy == "cardaccess_wirelessrelay"
     )

@@ -56,14 +56,19 @@ async def async_setup_entry(
 
     # Relays of other types can already be a light or a lock
     if any(item["proxy"] not in CONTROL4_RELAY_PROXY_NAMES for item in relay_devices):
-        other_ids = {
-            item["id"]
-            for category in CONTROL4_OTHER_PLATFORM_CATEGORIES
-            for item in await get_items_of_category(hass, entry, category)
-        }
+        other_ids = set()
+        try:
+            for category in CONTROL4_OTHER_PLATFORM_CATEGORIES:
+                items = await get_items_of_category(hass, entry, category)
+                other_ids.update(item.get("id") for item in items)
+        except Exception:  # noqa: BLE001
+            # Still add the known types
+            _LOGGER.warning("Could not check for new types of relays", exc_info=True)
+            other_ids = {item.get("id") for item in relay_devices}
         relay_devices = [
             item for item in relay_devices
-            if item["proxy"] in CONTROL4_RELAY_PROXY_NAMES or item["id"] not in other_ids
+            if item["proxy"] in CONTROL4_RELAY_PROXY_NAMES
+            or item.get("id") not in other_ids
         ]
 
     entity_list = []
