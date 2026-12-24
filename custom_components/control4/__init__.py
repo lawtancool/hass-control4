@@ -14,7 +14,7 @@ from pyControl4.director import C4Director
 from pyControl4.error_handling import BadCredentials, C4Exception, InvalidCategory
 from pyControl4.websocket import C4Websocket
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     CONF_HOST,
@@ -247,6 +247,21 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.debug("Unloaded entry for %s", entry.entry_id)
 
     return unload_ok
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Allow deleting a device only if it is no longer in Control4."""
+    if entry.state is not ConfigEntryState.LOADED:
+        return False
+    items = hass.data[DOMAIN][entry.entry_id][CONF_DIRECTOR_ALL_ITEMS]
+    item_ids = {str(item["id"]) for item in items}
+    # The controller's identifier is not a number, so it can never be deleted
+    return all(
+        domain == DOMAIN and identifier.isdecimal() and identifier not in item_ids
+        for domain, identifier in device_entry.identifiers
+    )
 
 
 def _get_director(hass: HomeAssistant, config_entry_id: str | None = None) -> C4Director:
