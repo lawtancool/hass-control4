@@ -35,3 +35,7 @@ CONTROL4_DEVICE_TYPE = 6
 
 RETRY_BACKOFF_MAX_SEC = 30
 SCHEDULE_REFRESH_ADVANCE_SEC = 300
+
+# Refreshing entities after a reconnect, when the Director may still be starting up
+REFRESH_ATTEMPTS = 5
+REFRESH_RETRY_SEC = 5

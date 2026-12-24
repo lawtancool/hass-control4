@@ -11,7 +11,7 @@ import random
 from aiohttp import client_exceptions
 from pyControl4.account import C4Account
 from pyControl4.director import C4Director
-from pyControl4.error_handling import BadCredentials, InvalidCategory
+from pyControl4.error_handling import BadCredentials, C4Exception, InvalidCategory
 from pyControl4.websocket import C4Websocket
 
 from homeassistant.config_entries import ConfigEntry
@@ -47,6 +47,7 @@ from .const import (
     CONF_CONTROLLER_UNIQUE_ID,
     CONF_DIRECTOR,
     CONF_DIRECTOR_ALL_ITEMS,
+    CONF_DIRECTOR_ALL_VARIABLES,
     CONF_DIRECTOR_MODEL,
     CONF_DIRECTOR_SW_VERSION,
     CONF_WEBSOCKET,
@@ -58,10 +59,12 @@ from .const import (
     DEFAULT_ALARM_VACATION_MODE,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    REFRESH_ATTEMPTS,
+    REFRESH_RETRY_SEC,
     RETRY_BACKOFF_MAX_SEC,
     SCHEDULE_REFRESH_ADVANCE_SEC,
 )
-from .director_utils import director_all_variables, director_get_entry_variables
+from .director_utils import director_get_all_variables
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -125,6 +128,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryNotReady(exception) from exception
     entry_data[CONF_DIRECTOR_ALL_ITEMS] = director_all_items
 
+    # Get the variables of all items at once for platforms to use
+    try:
+        all_variables = await director_get_all_variables(hass, entry)
+    except (
+        client_exceptions.ClientError,
+        asyncio.TimeoutError,
+        C4Exception,
+        ValueError,
+    ) as exception:
+        # Only show the type, since the message can contain the whole response
+        raise ConfigEntryNotReady(
+            f"Could not get variables from the Director ({type(exception).__name__})"
+        ) from exception
+
     entry_data[CONF_UI_CONFIGURATION] = await entry_data[CONF_DIRECTOR].get_ui_configuration()
 
     # Load options from config entry
@@ -159,8 +176,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry_data[CONF_CONFIG_LISTENER] = entry.add_update_listener(update_listener)
 
-    async with director_all_variables(hass, entry):
+    entry_data[CONF_DIRECTOR_ALL_VARIABLES] = all_variables
+    try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    finally:
+        # They are out of date from here on, since entities get updates by websocket
+        del entry_data[CONF_DIRECTOR_ALL_VARIABLES]
 
     return True
 
@@ -318,28 +339,37 @@ class C4WebsocketConnectionTracker:
         self._was_disconnected = False
 
         # Refresh state of entities so they are not unavailable anymore
-        by_item = {}
+        for attempt in range(1, REFRESH_ATTEMPTS + 1):
+            try:
+                variables = await director_get_all_variables(self.hass, self.entry)
+                break
+            except Exception as exc:  # noqa: BLE001
+                # Only log the type, since the message can contain the whole response
+                _LOGGER.warning(
+                    "Could not refresh Control4 entities after reconnecting (%s), attempt %s of %s",
+                    type(exc).__name__,
+                    attempt,
+                    REFRESH_ATTEMPTS,
+                )
+            await asyncio.sleep(REFRESH_RETRY_SEC)
+            # Lost again, so the next reconnect will refresh them
+            if self._was_disconnected:
+                return
+        else:
+            return
+        if self._was_disconnected:
+            return
+
         for item_id, callback in self._callbacks():
-            by_item.setdefault(item_id, []).append(callback)
-        async with director_all_variables(self.hass, self.entry):
-            for item_id, callbacks in by_item.items():
-                try:
-                    item_attributes = await director_get_entry_variables(
-                        self.hass, self.entry, item_id
-                    )
-                except Exception:  # noqa: BLE001
-                    _LOGGER.warning("Could not refresh Control4 item %s after reconnecting", item_id, exc_info=True)
-                    continue
-                message = {
-                    "evtName": "OnDataToUI",
-                    "iddevice": item_id,
-                    "data": item_attributes,
-                }
-                for callback in callbacks:
-                    try:
-                        await callback(item_id, message)
-                    except Exception:  # noqa: BLE001
-                        _LOGGER.warning("Control4 item %s refresh callback failed", item_id, exc_info=True)
+            message = {
+                "evtName": "OnDataToUI",
+                "iddevice": item_id,
+                "data": variables.get(item_id, {}),
+            }
+            try:
+                await callback(item_id, message)
+            except Exception:  # noqa: BLE001
+                _LOGGER.warning("Control4 item %s refresh callback failed", item_id, exc_info=True)
 
     async def disconnect_callback(self) -> None:
         """Detect a Websocket connection loss."""
