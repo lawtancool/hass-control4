@@ -1,6 +1,18 @@
 # hass-control4
 
-This custom integration for Home Assistant allows control of Control4 lights, locks (only locks that are relay-based in Control4), alarm control panels, door/window/motion sensors (as binary sensors), thermostats, fans, relay devices (as switches), and blinds/shades (as covers, stateless open/close/stop).
+This custom integration for Home Assistant allows control of Control4 devices.
+
+It builds on the official Control4 integration by including **instant device state updates** and **additional supported device types**.
+
+This integration supports:
+- light
+- alarm control panel
+- door/window/motion sensors (as binary sensors)
+- thermostats
+- fans
+- relay devices (as switches)
+- lock (only locks that are relay-based in Control4)
+- blinds/shades (as covers, stateless open/close/stop)
 
 ## Installation
 
