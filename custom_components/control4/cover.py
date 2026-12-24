@@ -295,11 +295,15 @@ class Control4Cover(Control4Entity, CoverEntity):  # type: ignore[misc]
 		"""Return 1 if the cover is opening, -1 if it is closing, or 0."""
 		if not self._levels or not self._moving:
 			return 0
-		position = self.current_cover_position
-		target = self._levels.to_position(self._target_level)
-		if position is None or target is None:
+		if (
+			self.current_cover_position is None
+			or self._levels.to_position(self._target_level) is None
+			or self._target_level == self._level
+		):
 			return 0
-		return (target > position) - (target < position)
+		# Compare levels, since a shade that closes in both directions can pass the open level
+		to_open = self._levels.open - self._level
+		return 1 if to_open * (self._target_level - self._level) > 0 else -1
 
 	@property
 	def is_opening(self) -> bool:  # type: ignore[override]
