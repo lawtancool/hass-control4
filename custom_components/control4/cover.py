@@ -1,7 +1,7 @@
 """Platform for Control4 Covers (blinds/shades and garage doors)."""
 from __future__ import annotations
 
-import asyncio
+from collections.abc import Callable
 import logging
 import time
 from typing import Any
@@ -12,8 +12,9 @@ from homeassistant.components.cover import (
 	CoverEntityFeature,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_call_later
 
 from pyControl4.blind import C4Blind
 
@@ -44,7 +45,6 @@ _GARAGE_PARENT_MODEL = "1-3 relays"
 _GARAGE_STATE_VARIABLE = "STATE"
 _GARAGE_ICON_VARIABLE = "ICON"
 _GARAGE_ICON_DESCRIPTION_VARIABLE = "ICON_DESCRIPTION"
-_GARAGE_REFRESH_DELAYS = (5, 10, 20, 35, 60)
 _GARAGE_TRANSITION_TIMEOUT = 45
 
 
@@ -234,7 +234,6 @@ class Control4Cover(Control4Entity, CoverEntity):  # type: ignore[misc]
 class Control4GarageCover(Control4Entity, CoverEntity):  # type: ignore[misc]
 	"""Control4 garage door exposed through a uibutton relay driver."""
 	_attr_device_class = CoverDeviceClass.GARAGE
-	_attr_should_poll = True
 	_attr_supported_features = (
 		CoverEntityFeature.OPEN
 		| CoverEntityFeature.CLOSE
@@ -246,6 +245,12 @@ class Control4GarageCover(Control4Entity, CoverEntity):  # type: ignore[misc]
 		self._transition_state: str | None = None
 		self._transition_target_state: str | None = None
 		self._transition_deadline = 0.0
+		self._cancel_transition_timer: Callable[[], None] | None = None
+
+	async def async_will_remove_from_hass(self) -> None:
+		"""Cancel any pending transition timeout before removing the entity."""
+		self._clear_transition()
+		await super().async_will_remove_from_hass()
 
 	@property
 	def _garage_state(self) -> str:
@@ -260,25 +265,32 @@ class Control4GarageCover(Control4Entity, CoverEntity):  # type: ignore[misc]
 		return state
 
 	def _resolved_garage_state(self) -> str:
+		icon_state = self._normalized_attribute(
+			_GARAGE_ICON_DESCRIPTION_VARIABLE,
+			_GARAGE_ICON_DESCRIPTION_VARIABLE.lower(),
+			_GARAGE_ICON_VARIABLE,
+			_GARAGE_ICON_VARIABLE.lower(),
+		)
 		state = self._normalized_attribute(
 			_GARAGE_STATE_VARIABLE,
 			_GARAGE_STATE_VARIABLE.lower(),
 		)
+		if "opening" in icon_state:
+			return "opening"
+		if "closing" in icon_state:
+			return "closing"
 		if state in {"opening", "closing"}:
 			return state
-
-		icon_state = self._normalized_attribute(
-			_GARAGE_ICON_DESCRIPTION_VARIABLE,
-			_GARAGE_ICON_DESCRIPTION_VARIABLE.lower(),
-			"icon_description",
-			_GARAGE_ICON_VARIABLE,
-			_GARAGE_ICON_VARIABLE.lower(),
-		)
 		if "closed" in icon_state:
 			return "closed"
 		if "open" in icon_state:
 			return "open"
-
+		if "partial" in icon_state:
+			return "partial"
+		if state in {"closed", "close"}:
+			return "closed"
+		if state in {"open", "opened"}:
+			return "open"
 		return state
 
 	def _normalized_attribute(self, *keys: str) -> str:
@@ -289,9 +301,20 @@ class Control4GarageCover(Control4Entity, CoverEntity):  # type: ignore[misc]
 		return ""
 
 	def _clear_transition(self) -> None:
+		if self._cancel_transition_timer is not None:
+			self._cancel_transition_timer()
+			self._cancel_transition_timer = None
 		self._transition_state = None
 		self._transition_target_state = None
 		self._transition_deadline = 0.0
+
+	@callback
+	def _handle_transition_timeout(self, _now: Any) -> None:
+		self._cancel_transition_timer = None
+		if self._transition_state is None:
+			return
+		self._clear_transition()
+		self.async_write_ha_state()
 
 	@property
 	def is_closed(self) -> bool | None:  # type: ignore[override]
@@ -313,28 +336,6 @@ class Control4GarageCover(Control4Entity, CoverEntity):  # type: ignore[misc]
 		"""Return whether the garage door is closing."""
 		return self._garage_state == "closing"
 
-	async def async_update(self) -> None:
-		"""Poll the parent relay driver for the latest garage state."""
-		await self._refresh_garage_state(write_state=False)
-
-	async def _refresh_garage_state(self, *, write_state: bool = True) -> None:
-		attrs = await director_get_entry_variables(self.hass, self.entry, self._device_id)
-		if _GARAGE_STATE_VARIABLE not in attrs:
-			attrs.update(
-				await director_get_entry_variables(self.hass, self.entry, self._idx)
-			)
-		self._attr_available = True
-		self._extra_state_attributes.update(attrs)
-		if write_state:
-			self.async_write_ha_state()
-
-	async def _refresh_garage_state_after_delay(self, delay: int) -> None:
-		await asyncio.sleep(delay)
-		try:
-			await self._refresh_garage_state()
-		except Exception as err:  # noqa: BLE001
-			_LOGGER.debug("Unable to refresh Control4 garage state: %s", err)
-
 	async def _send_garage_command(self, command: str) -> None:
 		director = self.entry_data[CONF_DIRECTOR]
 		await director.send_post_request(
@@ -342,25 +343,21 @@ class Control4GarageCover(Control4Entity, CoverEntity):  # type: ignore[misc]
 			command,
 			{},
 		)
-		optimistic_state = {
-			"OPEN": "opening",
-			"CLOSE": "closing",
-			"STOP": "stopped",
+		self._clear_transition()
+		transition = {
+			"OPEN": ("opening", "open"),
+			"CLOSE": ("closing", "closed"),
 		}.get(command)
-		if optimistic_state:
-			if command == "OPEN":
-				self._transition_target_state = "open"
-				self._transition_deadline = time.monotonic() + _GARAGE_TRANSITION_TIMEOUT
-			elif command == "CLOSE":
-				self._transition_target_state = "closed"
-				self._transition_deadline = time.monotonic() + _GARAGE_TRANSITION_TIMEOUT
-			else:
-				self._clear_transition()
-			self._transition_state = optimistic_state
-			self._extra_state_attributes[_GARAGE_STATE_VARIABLE] = optimistic_state
-			self.async_write_ha_state()
-		for delay in _GARAGE_REFRESH_DELAYS:
-			self.hass.async_create_task(self._refresh_garage_state_after_delay(delay))
+		if transition and self._resolved_garage_state() != transition[1]:
+			self._transition_state, self._transition_target_state = transition
+			self._transition_deadline = time.monotonic() + _GARAGE_TRANSITION_TIMEOUT
+			if self.hass is not None:
+				self._cancel_transition_timer = async_call_later(
+					self.hass,
+					_GARAGE_TRANSITION_TIMEOUT,
+					self._handle_transition_timeout,
+				)
+		self.async_write_ha_state()
 
 	async def _data_to_extra_state_attributes(self, data) -> None:
 		"""Load garage state from websocket update data."""
@@ -389,4 +386,3 @@ class Control4GarageCover(Control4Entity, CoverEntity):  # type: ignore[misc]
 	async def async_stop_cover(self, **kwargs: Any) -> None:
 		"""Stop the garage door."""
 		await self._send_garage_command("STOP")
-
