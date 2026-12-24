@@ -39,7 +39,7 @@ The `control4.send_command` action sends any command to a Control4 device. This 
 | `command` | Yes | Name of the command, exactly as Control4 spells it. |
 | `params` | No | Parameters of the command, as `NAME: value` pairs. |
 | `entity_id` | One of these | One or more Control4 entities. |
-| `item_id` | One of these | One or more Control4 item IDs, for devices without an entity. Only works with a single Control4 controller. |
+| `item_id` | One of these | One or more Control4 item IDs, for devices without an entity. |
 
 If you set both `entity_id` and `item_id`, only `entity_id` is used.
 

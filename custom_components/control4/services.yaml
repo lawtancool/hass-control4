@@ -30,17 +30,14 @@ send_command:
       required: false
       description: >-
         Control4 item ID, or a list of them, for devices without an entity. This is the DeviceID in
-        a command copied from Composer, and the "item id" attribute of an entity. Only works
-        with a single Control4 controller.
+        a command copied from Composer, and the "item id" attribute of an entity.
       example: 832
       selector:
         object:
     command:
       name: Command
       required: true
-      description: >-
-        Name of the command, exactly as Control4 spells it. This is the "command" value in a command
-        copied from Composer.
+      description: Name of the Control4 command.
       example: RAMP_TO_LEVEL
       selector:
         text:
