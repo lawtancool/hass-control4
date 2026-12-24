@@ -9,31 +9,47 @@ send_alarm_keystrokes:
       example: "*101#"
 
 send_command:
-  description: Sends a raw Control4 command to Control4 entities or item IDs.
+  name: Send command
+  description: >-
+    Sends a raw Control4 command, including to devices that this integration does not support yet.
+    Choose either entities or item IDs as the target. To find a command and its parameters, build
+    it in Composer's programming view, then copy it into a text editor. See the README for a full example.
   fields:
     entity_id:
+      name: Entities
       required: false
-      description: Control4 entity ID or list of Control4 entity IDs.
-      example: media_player.john_office
+      description: >-
+        Control4 entities to send the command to. If set, item IDs are ignored.
+      example: light.kitchen
       selector:
         entity:
           integration: control4
           multiple: true
     item_id:
+      name: Item IDs
       required: false
-      description: Control4 item ID or list of item IDs. Used when no entity target is provided.
-      example: 255
+      description: >-
+        Control4 item ID, or a list of them, for devices without an entity. This is the DeviceID in
+        a command copied from Composer, and the "item id" attribute of an entity. Only works
+        with a single Control4 controller.
+      example: 832
       selector:
         object:
     command:
+      name: Command
       required: true
-      description: Control4 command name to send.
-      example: SKIP_FWD
+      description: >-
+        Name of the command, exactly as Control4 spells it. This is the "command" value in a command
+        copied from Composer.
+      example: RAMP_TO_LEVEL
       selector:
         text:
     params:
+      name: Parameters
       required: false
-      description: Command parameters dictionary.
-      example: {}
+      description: >-
+        Parameters of the command, one "NAME: value" per line. Leave empty if it has none.
+        Put quotes around values such as colors, so that "000000" is not read as a number.
+      example: '{"LEVEL": 50, "TIME": 2000}'
       selector:
         object:
