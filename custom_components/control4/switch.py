@@ -12,16 +12,23 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import Control4Entity
-from .const import CONF_DIRECTOR, CONF_DIRECTOR_ALL_ITEMS, CONTROL4_ENTITY_TYPE, DOMAIN
+from .const import (
+    CONF_DIRECTOR,
+    CONF_DIRECTOR_ALL_ITEMS,
+    CONTROL4_ENTITY_TYPE,
+    DOMAIN,
+    is_relay_proxy,
+)
 from .director_utils import director_get_entry_variables
 
 _LOGGER = logging.getLogger(__name__)
 
-# Control4 proxy types for different relay devices, excluding locks
-CONTROL4_RELAY_PROXY_TYPES = {
+# Names of known relay types. Other relays are supported too, see is_relay_proxy
+CONTROL4_RELAY_PROXY_NAMES = {
     "relaysingle_relay_c4": "Basic Relay",  # Generic relay that can be used for various purposes
     "cardaccess_wirelessrelay": "Wireless Relay",
     "relaysingle_electronicgate_c4": "Electronic Gate Relay",
+    "relaysingle_gasfireplaceswitch_c4": "Gas Fireplace Switch",
 }
 
 
@@ -35,7 +42,7 @@ async def async_setup_entry(
     # Filter for relay devices, excluding lock relays which are handled by the lock platform
     relay_devices = [
         item for item in director_all_items
-        if item.get("proxy") in CONTROL4_RELAY_PROXY_TYPES
+        if is_relay_proxy(item.get("proxy")) and "lock" not in item["proxy"]
     ]
 
     entity_list = []
@@ -189,5 +196,5 @@ class Control4Switch(Control4Entity, SwitchEntity):
         """Return entity specific state attributes."""
         attrs = super().extra_state_attributes
         attrs["proxy_type"] = self._proxy_type
-        attrs["proxy_type_name"] = CONTROL4_RELAY_PROXY_TYPES.get(self._proxy_type, "Unknown")
+        attrs["proxy_type_name"] = CONTROL4_RELAY_PROXY_NAMES.get(self._proxy_type, "Unknown")
         return attrs 
