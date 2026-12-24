@@ -9,7 +9,14 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_DIRECTOR, CONF_DIRECTOR_ALL_VARIABLES, DOMAIN
+from .const import (
+    CONF_DIRECTOR,
+    CONF_DIRECTOR_ALL_ITEMS,
+    CONF_DIRECTOR_ALL_VARIABLES,
+    CONTROL4_DEVICE_TYPE,
+    CONTROL4_ENTITY_TYPE,
+    DOMAIN,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,12 +41,27 @@ async def director_all_variables(
             variables[item["id"]][item["varName"]] = item["value"]
         if not variables:
             raise ValueError("The Director returned no variables")
+
+        # When asked for a single entity, the Director includes the variables of the
+        # device it belongs to, like the power use of a dimmer. Here they are only
+        # listed for the device. An entity's parent can also be a room, whose
+        # variables are not included.
+        items = {item["id"]: item for item in entry_data[CONF_DIRECTOR_ALL_ITEMS]}
+        for item_id, item in items.items():
+            parent_id = item.get("parentId")
+            if (
+                item.get("type") == CONTROL4_ENTITY_TYPE
+                and items.get(parent_id, {}).get("type") == CONTROL4_DEVICE_TYPE
+            ):
+                variables[item_id] = variables[parent_id] | variables[item_id]
+
         entry_data[CONF_DIRECTOR_ALL_VARIABLES] = variables
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        # Only log the type, since the message can contain the whole response
         _LOGGER.warning(
-            "Could not get all Control4 variables in one request, "
+            "Could not get all Control4 variables in one request (%s), "
             "getting them for each item instead",
-            exc_info=True,
+            type(exc).__name__,
         )
 
     try:
