@@ -19,15 +19,9 @@ from .const import (
     DOMAIN,
     is_relay_proxy,
 )
-from .cover import _COVER_PROXY_SUBSTRINGS
 from .director_utils import director_get_entry_variables
 
 _LOGGER = logging.getLogger(__name__)
-
-# Parts of proxy names of relays that other platforms handle
-CONTROL4_OTHER_PLATFORM_PROXY_SUBSTRINGS = ("lock", *_COVER_PROXY_SUBSTRINGS)
-# Categories where other platforms add every item
-CONTROL4_OTHER_PLATFORM_CATEGORIES = {"lights", "locks"}
 
 # Names of known relay types. Other relays are supported too, see is_relay_proxy
 CONTROL4_RELAY_PROXY_NAMES = {
@@ -38,16 +32,6 @@ CONTROL4_RELAY_PROXY_NAMES = {
 }
 
 
-def _is_other_platform(item: dict) -> bool:
-    """Return whether a relay is already a light, lock or cover."""
-    proxy = item["proxy"].lower()
-    if any(s in proxy for s in CONTROL4_OTHER_PLATFORM_PROXY_SUBSTRINGS):
-        return True
-    return not CONTROL4_OTHER_PLATFORM_CATEGORIES.isdisjoint(
-        item.get("categories") or ()
-    )
-
-
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -55,19 +39,17 @@ async def async_setup_entry(
     entry_data = hass.data[DOMAIN][entry.entry_id]
     director_all_items = entry_data[CONF_DIRECTOR_ALL_ITEMS]
 
+    # Filter for relay devices, excluding lock relays which are handled by the lock platform
     relay_devices = [
-        item for item in director_all_items if is_relay_proxy(item.get("proxy"))
+        item for item in director_all_items
+        if is_relay_proxy(item.get("proxy")) and "lock" not in item["proxy"]
     ]
 
     entity_list = []
 
     for item in relay_devices:
         try:
-            if (
-                item["type"] == CONTROL4_ENTITY_TYPE
-                and item["id"]
-                and not _is_other_platform(item)
-            ):
+            if item["type"] == CONTROL4_ENTITY_TYPE and item["id"]:
                 item_name = str(item["name"])
                 item_id = item["id"]
                 item_area = item["roomName"]
