@@ -11,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import Control4Entity, get_items_of_category
+from . import Control4Entity
 from .const import (
     CONF_DIRECTOR,
     CONF_DIRECTOR_ALL_ITEMS,
@@ -27,7 +27,7 @@ _LOGGER = logging.getLogger(__name__)
 # Parts of proxy names of relays that other platforms handle
 CONTROL4_OTHER_PLATFORM_PROXY_SUBSTRINGS = ("lock", *_COVER_PROXY_SUBSTRINGS)
 # Categories where other platforms add every item
-CONTROL4_OTHER_PLATFORM_CATEGORIES = ("lights", "locks")
+CONTROL4_OTHER_PLATFORM_CATEGORIES = {"lights", "locks"}
 
 # Names of known relay types. Other relays are supported too, see is_relay_proxy
 CONTROL4_RELAY_PROXY_NAMES = {
@@ -38,6 +38,17 @@ CONTROL4_RELAY_PROXY_NAMES = {
 }
 
 
+def _is_other_platform(item: dict) -> bool:
+    """Return whether a relay is already a light, lock or cover."""
+    proxy = item["proxy"].lower()
+    if any(s in proxy for s in CONTROL4_OTHER_PLATFORM_PROXY_SUBSTRINGS):
+        return True
+    # Known types have always been switches, whatever their category
+    return proxy not in CONTROL4_RELAY_PROXY_NAMES and not (
+        CONTROL4_OTHER_PLATFORM_CATEGORIES.isdisjoint(item.get("categories") or ())
+    )
+
+
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
@@ -45,37 +56,19 @@ async def async_setup_entry(
     entry_data = hass.data[DOMAIN][entry.entry_id]
     director_all_items = entry_data[CONF_DIRECTOR_ALL_ITEMS]
 
-    # Filter for relay devices, excluding lock relays which are handled by the lock platform
     relay_devices = [
-        item for item in director_all_items
-        if is_relay_proxy(item.get("proxy"))
-        and not any(
-            s in item["proxy"].lower() for s in CONTROL4_OTHER_PLATFORM_PROXY_SUBSTRINGS
-        )
+        item for item in director_all_items if is_relay_proxy(item.get("proxy"))
     ]
-
-    # Relays of other types can already be a light or a lock
-    if any(item["proxy"] not in CONTROL4_RELAY_PROXY_NAMES for item in relay_devices):
-        other_ids = set()
-        try:
-            for category in CONTROL4_OTHER_PLATFORM_CATEGORIES:
-                items = await get_items_of_category(hass, entry, category)
-                other_ids.update(item.get("id") for item in items)
-        except Exception:  # noqa: BLE001
-            # Still add the known types
-            _LOGGER.warning("Could not check for new types of relays", exc_info=True)
-            other_ids = {item.get("id") for item in relay_devices}
-        relay_devices = [
-            item for item in relay_devices
-            if item["proxy"] in CONTROL4_RELAY_PROXY_NAMES
-            or item.get("id") not in other_ids
-        ]
 
     entity_list = []
 
     for item in relay_devices:
         try:
-            if item["type"] == CONTROL4_ENTITY_TYPE and item["id"]:
+            if (
+                item["type"] == CONTROL4_ENTITY_TYPE
+                and item["id"]
+                and not _is_other_platform(item)
+            ):
                 item_name = str(item["name"])
                 item_id = item["id"]
                 item_area = item["roomName"]
