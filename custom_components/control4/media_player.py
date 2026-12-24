@@ -97,6 +97,11 @@ async def async_setup_entry(
         return
 
     entry_data = hass.data[DOMAIN][entry.entry_id]
+    ui_config = entry_data[CONF_UI_CONFIGURATION]
+    # OS 2 does not have a UI configuration, so the sources of each room are unknown
+    if not ui_config:
+        return
+
     scan_interval = entry_data[CONF_SCAN_INTERVAL]
     _LOGGER.debug("Scan interval = %s", scan_interval)
 
@@ -130,7 +135,6 @@ async def async_setup_entry(
         if "parentId" in item and k > 1
     }
 
-    ui_config = entry_data[CONF_UI_CONFIGURATION]
     sources: dict[int, _RoomSource] = {}
 
     entity_list = []

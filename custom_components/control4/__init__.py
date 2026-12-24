@@ -142,7 +142,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             f"Could not get variables from the Director ({type(exception).__name__})"
         ) from exception
 
-    entry_data[CONF_UI_CONFIGURATION] = await entry_data[CONF_DIRECTOR].get_ui_configuration()
+    # The UI configuration is only available on OS 3 and later
+    entry_data[CONF_UI_CONFIGURATION] = None
+    if int(entry_data[CONF_DIRECTOR_SW_VERSION].split(".")[0]) >= 3:
+        entry_data[CONF_UI_CONFIGURATION] = await entry_data[
+            CONF_DIRECTOR
+        ].get_ui_configuration()
 
     # Load options from config entry
     entry_data[CONF_SCAN_INTERVAL] = entry.options.get(
