@@ -453,16 +453,14 @@ class Control4Climate(Control4Entity, ClimateEntity):  # type: ignore[misc]
             await c4_climate.set_heat_setpoint_c(temp)
 
     def _get_setpoint_deadband(self) -> float:
-        if isinstance(self._thermostat_setup, dict):
-            if self.temperature_unit == UnitOfTemperature.FAHRENHEIT:
-                res = self._thermostat_setup.get(SETUP_SETPOINT_DEADBAND_F)
-                if res is not None:
-                    return res
-            if self.temperature_unit == UnitOfTemperature.CELSIUS:
-                res = self._thermostat_setup.get(SETUP_SETPOINT_DEADBAND_C)
-                if res is not None:
-                    return res
-        return MIN_TEMP_RANGE
+        if self.temperature_unit == UnitOfTemperature.FAHRENHEIT:
+            res = self._thermostat_setup.get(SETUP_SETPOINT_DEADBAND_F)
+        else:
+            res = self._thermostat_setup.get(SETUP_SETPOINT_DEADBAND_C)
+        # Some thermostats return the value twice, like [2, 2]
+        if isinstance(res, list):
+            res = res[0] if res else None
+        return MIN_TEMP_RANGE if res is None else res
 
     async def async_set_temperature(self, **kwargs) -> None:
         """Set new target temperature."""

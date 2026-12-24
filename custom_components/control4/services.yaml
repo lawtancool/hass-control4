@@ -7,3 +7,46 @@ send_alarm_keystrokes:
     keystrokes:
       description: String of keystrokes.
       example: "*101#"
+
+send_command:
+  name: Send command
+  description: >-
+    Sends a raw Control4 command, including to devices that this integration does not support yet.
+    Choose either entities or item IDs as the target. To find a command and its parameters, build
+    it in Composer's programming view, then copy it into a text editor. See the README for a full example.
+  fields:
+    entity_id:
+      name: Entities
+      required: false
+      description: >-
+        Control4 entities to send the command to. If set, item IDs are ignored.
+      example: light.kitchen
+      selector:
+        entity:
+          integration: control4
+          multiple: true
+    item_id:
+      name: Item IDs
+      required: false
+      description: >-
+        Control4 item ID, or a list of them, for devices without an entity. This is the DeviceID in
+        a command copied from Composer, and the "item id" attribute of an entity.
+      example: 832
+      selector:
+        object:
+    command:
+      name: Command
+      required: true
+      description: Name of the Control4 command.
+      example: RAMP_TO_LEVEL
+      selector:
+        text:
+    params:
+      name: Parameters
+      required: false
+      description: >-
+        Parameters of the command, one "NAME: value" per line. Leave empty if it has none.
+        Put quotes around values such as colors, so that "000000" is not read as a number.
+      example: '{"LEVEL": 50, "TIME": 2000}'
+      selector:
+        object:
