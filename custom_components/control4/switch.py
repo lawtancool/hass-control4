@@ -11,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import Control4Entity
+from . import Control4Entity, get_items_of_category
 from .const import (
     CONF_DIRECTOR,
     CONF_DIRECTOR_ALL_ITEMS,
@@ -20,6 +20,7 @@ from .const import (
     is_relay_proxy,
 )
 from .director_utils import director_get_entry_variables
+from .lock import CONTROL4_CATEGORY as CONTROL4_LOCK_CATEGORY
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,11 +40,16 @@ async def async_setup_entry(
     entry_data = hass.data[DOMAIN][entry.entry_id]
     director_all_items = entry_data[CONF_DIRECTOR_ALL_ITEMS]
 
-    # Filter for relay devices, excluding lock relays which are handled by the lock platform
     relay_devices = [
-        item for item in director_all_items
-        if is_relay_proxy(item.get("proxy")) and "lock" not in item["proxy"]
+        item for item in director_all_items if is_relay_proxy(item.get("proxy"))
     ]
+    if not relay_devices:
+        return
+
+    # Exclude lock relays, which are handled by the lock platform
+    locks = await get_items_of_category(hass, entry, CONTROL4_LOCK_CATEGORY)
+    lock_ids = {item.get("id") for item in locks}
+    relay_devices = [item for item in relay_devices if item.get("id") not in lock_ids]
 
     entity_list = []
 
