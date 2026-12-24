@@ -28,12 +28,6 @@ _LOGGER = logging.getLogger(__name__)
 CONTROL4_OTHER_PLATFORM_PROXY_SUBSTRINGS = ("lock", *_COVER_PROXY_SUBSTRINGS)
 # Categories where other platforms add every item
 CONTROL4_OTHER_PLATFORM_CATEGORIES = {"lights", "locks"}
-# These have always been switches, whatever their category
-CONTROL4_ALWAYS_SWITCH_PROXIES = {
-    "relaysingle_relay_c4",
-    "cardaccess_wirelessrelay",
-    "relaysingle_electronicgate_c4",
-}
 
 # Names of known relay types. Other relays are supported too, see is_relay_proxy
 CONTROL4_RELAY_PROXY_NAMES = {
@@ -49,8 +43,8 @@ def _is_other_platform(item: dict) -> bool:
     proxy = item["proxy"].lower()
     if any(s in proxy for s in CONTROL4_OTHER_PLATFORM_PROXY_SUBSTRINGS):
         return True
-    return proxy not in CONTROL4_ALWAYS_SWITCH_PROXIES and not (
-        CONTROL4_OTHER_PLATFORM_CATEGORIES.isdisjoint(item.get("categories") or ())
+    return not CONTROL4_OTHER_PLATFORM_CATEGORIES.isdisjoint(
+        item.get("categories") or ()
     )
 
 
