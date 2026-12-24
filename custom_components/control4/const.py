@@ -39,3 +39,8 @@ SCHEDULE_REFRESH_ADVANCE_SEC = 300
 # Refreshing entities after a reconnect, when the Director may still be starting up
 REFRESH_ATTEMPTS = 5
 REFRESH_RETRY_SEC = 5
+
+SERVICE_SEND_COMMAND = "send_command"
+SERVICE_FIELD_COMMAND = "command"
+SERVICE_FIELD_PARAMS = "params"
+SERVICE_FIELD_ITEM_ID = "item_id"
