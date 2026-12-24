@@ -11,7 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import Control4Entity
+from . import Control4Entity, get_items_of_category
 from .const import (
     CONF_DIRECTOR,
     CONF_DIRECTOR_ALL_ITEMS,
@@ -19,9 +19,15 @@ from .const import (
     DOMAIN,
     is_relay_proxy,
 )
+from .cover import _COVER_PROXY_SUBSTRINGS
 from .director_utils import director_get_entry_variables
 
 _LOGGER = logging.getLogger(__name__)
+
+# Parts of proxy names of relays that other platforms handle
+CONTROL4_OTHER_PLATFORM_PROXY_SUBSTRINGS = ("lock", *_COVER_PROXY_SUBSTRINGS)
+# Categories where other platforms add every item
+CONTROL4_OTHER_PLATFORM_CATEGORIES = ("lights", "locks")
 
 # Names of known relay types. Other relays are supported too, see is_relay_proxy
 CONTROL4_RELAY_PROXY_NAMES = {
@@ -42,8 +48,23 @@ async def async_setup_entry(
     # Filter for relay devices, excluding lock relays which are handled by the lock platform
     relay_devices = [
         item for item in director_all_items
-        if is_relay_proxy(item.get("proxy")) and "lock" not in item["proxy"]
+        if is_relay_proxy(item.get("proxy"))
+        and not any(
+            s in item["proxy"].lower() for s in CONTROL4_OTHER_PLATFORM_PROXY_SUBSTRINGS
+        )
     ]
+
+    # Relays of other types can already be a light or a lock
+    if any(item["proxy"] not in CONTROL4_RELAY_PROXY_NAMES for item in relay_devices):
+        other_ids = {
+            item["id"]
+            for category in CONTROL4_OTHER_PLATFORM_CATEGORIES
+            for item in await get_items_of_category(hass, entry, category)
+        }
+        relay_devices = [
+            item for item in relay_devices
+            if item["proxy"] in CONTROL4_RELAY_PROXY_NAMES or item["id"] not in other_ids
+        ]
 
     entity_list = []
 
