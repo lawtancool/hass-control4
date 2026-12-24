@@ -1,6 +1,7 @@
 """Platform for Control4 Covers (blinds/shades)."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import logging
 from typing import Any
 
@@ -35,15 +36,94 @@ _COVER_PROXY_SUBSTRINGS = (
 	"drap",
 )
 
-# Manufacturers and models that support level positionnig
-_POSITION_SUPPORTED_DEVICE_MODELS = {
-	"qmotion": {
-		"qadvanced roller shade",
-	}
-}
+# Shades without feedback use the levels 0-1 (open/closed) or 0-2 (open/unknown/closed),
+# so a larger range is needed to tell the position of a shade
+_MAX_RANGE_WITHOUT_FEEDBACK = 2
 
-_MIN_COVER_LEVEL = 0
-_MAX_COVER_LEVEL = 100
+
+def _to_int(value: Any) -> int | None:
+	"""Convert a value from Control4, which can be a string."""
+	try:
+		return int(float(value))
+	except (TypeError, ValueError):
+		return None
+
+
+def _to_bool(value: Any) -> bool | None:
+	"""Convert a value from Control4, which can be a string or a number."""
+	if value is None:
+		return None
+	return str(value).strip().lower() in ("true", "1", "yes")
+
+
+def _blind_setup(data: Any) -> dict[str, Any]:
+	"""Return the capabilities in a GET_SETUP response or WebSocket update."""
+	if not isinstance(data, dict):
+		return {}
+	setup = data.get("blind_setup", data.get("setup", data))
+	return setup if isinstance(setup, dict) else {}
+
+
+@dataclass(frozen=True)
+class _Levels:
+	"""The levels that a shade supports. Each driver has its own range."""
+
+	closed: int
+	open: int
+	closed_secondary: int | None
+	unknown: int | None
+	discrete_control: bool
+
+	@classmethod
+	def from_capabilities(cls, capabilities: dict[str, Any]) -> _Levels | None:
+		"""Return the levels of a shade, or None if it does not report its position.
+
+		See https://github.com/snap-one/docs-driverworks-proxyprotocol-blind
+		"""
+		if not _to_bool(capabilities.get("has_level")):
+			return None
+		# Set by drivers for shades without two-way communication
+		if _to_bool(capabilities.get("always_send_level")):
+			return None
+
+		closed = _to_int(capabilities.get("level_closed", 0))
+		open_ = _to_int(capabilities.get("level_open", 1))
+		if closed is None or open_ is None:
+			return None
+		if open_ - closed <= _MAX_RANGE_WITHOUT_FEEDBACK:
+			return None
+
+		# How far past open the shade closes in the other direction, like a louver
+		secondary = _to_int(capabilities.get("level_closed_secondary"))
+		if _to_bool(capabilities.get("has_level_closed_secondary")) is False:
+			secondary = None
+		return cls(
+			closed=closed,
+			open=open_,
+			closed_secondary=open_ + secondary if secondary and secondary > 0 else None,
+			unknown=_to_int(capabilities.get("level_unknown")),
+			discrete_control=bool(_to_bool(capabilities.get("level_discrete_control"))),
+		)
+
+	def to_position(self, level: int | None) -> int | None:
+		"""Convert a level to a position from 0 (closed) to 100 (open)."""
+		if level is None or level == self.unknown:
+			return None
+		if level in (self.closed, self.closed_secondary):
+			return 0
+		if self.closed < level <= self.open:
+			fraction = (level - self.closed) / (self.open - self.closed)
+		elif self.closed_secondary is not None and self.open < level < self.closed_secondary:
+			fraction = (self.closed_secondary - level) / (self.closed_secondary - self.open)
+		else:
+			return None
+		# Only a fully closed shade is at 0
+		return max(1, round(fraction * 100))
+
+	def to_level(self, position: int) -> int:
+		"""Convert a position from 0 (closed) to 100 (open) to a level."""
+		return self.closed + round((self.open - self.closed) * position / 100)
+
 
 async def async_setup_entry(
 	hass: HomeAssistant,
@@ -52,6 +132,7 @@ async def async_setup_entry(
 ) -> None:
 	"""Set up Control4 covers from a config entry."""
 	entry_data = hass.data[DOMAIN][entry.entry_id]
+	director = entry_data[CONF_DIRECTOR]
 	all_items: list[dict[str, Any]] = entry_data[CONF_DIRECTOR_ALL_ITEMS]
 
 	# Build quick lookup by id for parent data
@@ -62,13 +143,6 @@ async def async_setup_entry(
 			return False
 		p = proxy_value.lower()
 		return any(s in p for s in _COVER_PROXY_SUBSTRINGS)
-
-	def _supports_position(device_manufacturer: str | None, device_model: str | None) -> bool:
-		if not device_model or not isinstance(device_model, str) or not device_manufacturer or not isinstance(device_manufacturer, str):
-			return False
-		k = device_manufacturer.lower()
-		p = device_model.lower()
-		return p in _POSITION_SUPPORTED_DEVICE_MODELS.get(k, {})
 
 	# Identify cover entities via proxy type heuristics
 	cover_items: list[dict[str, Any]] = [
@@ -91,14 +165,12 @@ async def async_setup_entry(
 			item_manufacturer = None
 			item_device_name = None
 			item_model = None
-			is_positional = False
 
 			parent = items_by_id.get(item_parent_id)
 			if parent:
 				item_manufacturer = parent.get("manufacturer")
 				item_device_name = parent.get("name")
 				item_model = parent.get("model")
-				is_positional = _supports_position(item_manufacturer, item_model)
 		except KeyError:
 			_LOGGER.exception(
 				"Unknown device properties received from Control4: %s",
@@ -108,9 +180,18 @@ async def async_setup_entry(
 
 		item_attributes = await director_get_entry_variables(hass, entry, item_id)
 
+		capabilities = _blind_setup(item.get("capabilities"))
+		try:
+			# Drivers can change their capabilities, so these take priority
+			setup = await director.get_item_setup(item_id)
+			_LOGGER.debug("Setup of cover %s: %s", item_id, setup)
+			capabilities = capabilities | _blind_setup(setup)
+		except Exception as err:  # noqa: BLE001
+			_LOGGER.debug("Could not get the setup of cover %s: %r", item_id, err)
+
 		entity_list.append(
 			Control4Cover(
-				is_positional,
+				capabilities,
 				entry_data,
 				entry,
 				item_name,
@@ -130,50 +211,67 @@ async def async_setup_entry(
 class Control4Cover(Control4Entity, CoverEntity):  # type: ignore[misc]
 	"""Control4 cover (blinds/shades) entity."""
 
-	def __init__(
-        self,
-        is_positional: bool,
-        entry_data: dict,
-        entry: ConfigEntry,
-        name: str,
-        idx: int,
-        device_name: str | None,
-        device_manufacturer: str | None,
-        device_model: str | None,
-        device_id: int,
-        device_area: str | None,
-        device_attributes: dict,
-	) -> None:
-		super().__init__(
-			entry_data,
-			entry,
-			name,
-			idx,
-			device_name,
-			device_manufacturer,
-			device_model,
-			device_id,
-			device_area,
-			device_attributes,
+	def __init__(self, capabilities: dict[str, Any], *args: Any) -> None:
+		"""Initialize a cover, with its position if the shade reports it."""
+		super().__init__(*args)
+		self._capabilities = capabilities
+		self._level: int | None = None
+		self._target_level: int | None = None
+		self._moving = False
+		self._update_levels()
+		self._update_from_variables(self._extra_state_attributes)
+
+	def _update_levels(self) -> None:
+		"""Set what the cover supports from the capabilities of the shade."""
+		self._levels = _Levels.from_capabilities(self._capabilities)
+		# Without a position, keep both buttons enabled
+		self._attr_assumed_state = self._levels is None
+		features = (
+			CoverEntityFeature.OPEN
+			| CoverEntityFeature.CLOSE
+			| CoverEntityFeature.STOP
 		)
-		self._is_positional = is_positional
-		if self._is_positional:
-			self._attr_should_poll = True
-			self._attr_assumed_state = False
-			self._attr_supported_features = (
-				CoverEntityFeature.OPEN
-				| CoverEntityFeature.CLOSE
-				| CoverEntityFeature.STOP
-				| CoverEntityFeature.SET_POSITION
-			)
-		else:
-			self._attr_should_poll = False
-			self._attr_assumed_state = True
-			self._attr_supported_features = (
-				CoverEntityFeature.OPEN
-				| CoverEntityFeature.CLOSE
-				| CoverEntityFeature.STOP
-			)
+		if self._levels is not None and self._levels.discrete_control:
+			features |= CoverEntityFeature.SET_POSITION
+		self._attr_supported_features = features
+
+	def _update_from_variables(self, variables: dict[str, Any]) -> None:
+		"""Update the position from the variables of the shade."""
+		if "Level" in variables:
+			self._level = _to_int(variables["Level"])
+		if "Target Level" in variables:
+			self._target_level = _to_int(variables["Target Level"])
+		if "Stopped" in variables:
+			self._moving = _to_bool(variables["Stopped"]) is False
+
+	def _update_from_notification(self, name: str, data: dict[str, Any]) -> None:
+		"""Update the position from a WebSocket update.
+
+		A shade sends its level and target when it starts to move, and its level when it stops.
+		"""
+		if name.lower() == "blind_setup":
+			self._capabilities = self._capabilities | data
+			self._update_levels()
+			return
+		if "level" not in data and "level_target" not in data:
+			return
+		if "level" in data:
+			self._level = _to_int(data["level"])
+		self._moving = "level_target" in data
+		self._target_level = _to_int(data["level_target"]) if self._moving else self._level
+
+	async def _update_callback(self, device, message):
+		"""Update the position after a WebSocket update."""
+		# Updates of the parent device are not about the position of this shade
+		if device == self._idx and message and message["evtName"] == "OnDataToUI":
+			data = message["data"]
+			if isinstance(data, dict):
+				# After a reconnect, the data is the variables of the shade
+				self._update_from_variables(data)
+				for name, value in data.items():
+					if isinstance(value, dict):
+						self._update_from_notification(name, value)
+		await super()._update_callback(device, message)
 
 	def create_api_object(self) -> C4Blind:
 		"""Create a pyControl4 device object.
@@ -182,41 +280,36 @@ class Control4Cover(Control4Entity, CoverEntity):  # type: ignore[misc]
 		"""
 		return C4Blind(self.entry_data[CONF_DIRECTOR], self._idx)
 
-	async def async_added_to_hass(self):
-		await super().async_added_to_hass()
-
 	@property
 	def current_cover_position(self) -> int | None:  # type: ignore[override]
-		"""Get cover position."""
-		if not self._is_positional:
-			return None
-		p = self._extra_state_attributes.get("Level")
-		if isinstance(p, str) and p.isdigit():
-			p = int(p)
-		if isinstance(p, int) and p >= _MIN_COVER_LEVEL and p <= _MAX_COVER_LEVEL:
-			return p
-		_LOGGER.exception("Got invalid position value from C4 %s", p)
+		"""Return the position, or None if the shade does not report it."""
+		return self._levels.to_position(self._level) if self._levels else None
 
 	@property
 	def is_closed(self) -> bool | None:  # type: ignore[override]
-		"""Is cover closed."""
-		if not self._is_positional:
-			return None
-		return self._extra_state_attributes.get("Fully Closed")
+		"""Return whether the cover is closed, or None if the shade does not report it."""
+		position = self.current_cover_position
+		return None if position is None else position == 0
+
+	def _direction(self) -> int:
+		"""Return 1 if the cover is opening, -1 if it is closing, or 0."""
+		if not self._levels or not self._moving:
+			return 0
+		position = self.current_cover_position
+		target = self._levels.to_position(self._target_level)
+		if position is None or target is None:
+			return 0
+		return (target > position) - (target < position)
 
 	@property
-	def is_closing(self) -> bool | None:  # type: ignore[override]
-		"""Is cover closing."""
-		if not self._is_positional:
-			return None
-		return self._extra_state_attributes.get("Closing")
+	def is_opening(self) -> bool:  # type: ignore[override]
+		"""Return whether the cover is opening."""
+		return self._direction() > 0
 
 	@property
-	def is_opening(self) -> bool | None:  # type: ignore[override]
-		"""Is cover opening."""
-		if not self._is_positional:
-			return None
-		return self._extra_state_attributes.get("Opening")
+	def is_closing(self) -> bool:  # type: ignore[override]
+		"""Return whether the cover is closing."""
+		return self._direction() < 0
 
 	async def async_open_cover(self, **kwargs: Any) -> None:
 		"""Open the cover."""
@@ -229,25 +322,14 @@ class Control4Cover(Control4Entity, CoverEntity):  # type: ignore[misc]
 		await c4_blind.close()
 
 	async def async_set_cover_position(self, **kwargs: Any) -> None:
-		"""Set blind position."""
-		if not self._is_positional:
-			return None
-		p = kwargs.get(ATTR_POSITION)
-		if not isinstance(p, int):
-			_LOGGER.exception("Invalid cover position given %s", p)
-			return None
-		p = max(_MIN_COVER_LEVEL, min(p, _MAX_COVER_LEVEL))
+		"""Move the cover to a position."""
+		if self._levels is None:
+			return
 		c4_blind = self.create_api_object()
-		await c4_blind.set_level_target(level=p)
+		await c4_blind.set_level_target(self._levels.to_level(kwargs[ATTR_POSITION]))
 
 	async def async_stop_cover(self, **kwargs: Any) -> None:
 		"""Stop the cover."""
 		c4_blind = self.create_api_object()
 		await c4_blind.stop()
 
-	async def async_update(self) -> None:
-		"""Get the cover state from the device"""
-		director = self.entry_data[CONF_DIRECTOR]
-		data = await director.get_item_variables(self._idx)
-		for item in data:
-			self._extra_state_attributes[item["varName"]] = item["value"]
