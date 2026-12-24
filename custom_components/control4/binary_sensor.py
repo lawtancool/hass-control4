@@ -219,6 +219,15 @@ class Control4BinarySensor(Control4Entity, BinarySensorEntity):  # type: ignore[
         elif message["evtName"] == "OnDataToUI":
             self._attr_available = True
             data = message["data"]
+            # After a reconnect, the data is the variables of the item
+            if device == self._idx:
+                for variable in ("ContactState", "RelayState"):
+                    if variable in data:
+                        self._extra_state_attributes["ContactState"] = bool(
+                            data[variable]
+                        )
+                        break
+
             # Extra handling for alarm specific messages
             if "zone_state" in data:
                 self._extra_state_attributes["ContactState"] = bool(

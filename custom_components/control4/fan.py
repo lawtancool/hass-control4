@@ -123,7 +123,11 @@ class Control4Fan(Control4Entity, FanEntity):  # type: ignore[misc]
                 self._extra_state_attributes["directions"] = data["fan_state"].pop("is_reversed")
                 await self._data_to_extra_state_attributes(data["fan_state"])
             else:
-                _LOGGER.error("Unknown fan state data: %s", data)
+                # After a reconnect, the data is the variables of the item
+                if device == self._idx and "CURRENT_SPEED" in data:
+                    self._extra_state_attributes["current_speed"] = data["CURRENT_SPEED"]
+                elif device == self._idx:
+                    _LOGGER.error("Unknown fan state data: %s", data)
                 await self._data_to_extra_state_attributes(data)
 
         _LOGGER.debug("Message for device %s", device)
