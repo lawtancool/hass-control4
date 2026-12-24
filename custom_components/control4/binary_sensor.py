@@ -12,7 +12,13 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
 from . import Control4Entity, get_items_of_category
-from .const import CONF_DIRECTOR, CONF_DIRECTOR_ALL_ITEMS, CONTROL4_ENTITY_TYPE, DOMAIN
+from .const import (
+    CONF_DIRECTOR,
+    CONF_DIRECTOR_ALL_ITEMS,
+    CONTROL4_ENTITY_TYPE,
+    DOMAIN,
+    is_relay_proxy,
+)
 from .director_utils import director_get_entry_variables
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,14 +31,6 @@ CONTROL4_DOOR_PROXY = "contactsingle_doorcontactsensor_c4"
 CONTROL4_WINDOW_PROXY = "contactsingle_windowcontactsensor_c4"
 CONTROL4_MOTION_PROXY = "contactsingle_motionsensor_c4"
 CONTROL4_GARAGE_DOOR_PROXY = "relaycontact_garagedoor_c4"
-
-# List of proxy types that should be handled as switches instead of binary sensors
-CONTROL4_RELAY_PROXY_TYPES = {
-    "relaysingle_relay_c4",
-    "relaysingle_doorlock_c4",
-    "cardaccess_wirelessrelay",
-    "relaysingle_electronicgate_c4"
-}
 
 CONTROL4_PROXY_MAPPING = {
     CONTROL4_DOOR_PROXY: BinarySensorDeviceClass.DOOR,
@@ -72,7 +70,7 @@ async def async_setup_entry(
         try:
             if item["type"] == CONTROL4_ENTITY_TYPE and item["id"]:
                 # Skip if this is a relay device (except garage door sensors)
-                if item.get("proxy") in CONTROL4_RELAY_PROXY_TYPES:
+                if is_relay_proxy(item.get("proxy")):
                     _LOGGER.debug("Skipping relay device: %s", item.get("proxy"))
                     continue
 

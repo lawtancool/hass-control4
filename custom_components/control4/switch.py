@@ -11,17 +11,25 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import Control4Entity
-from .const import CONF_DIRECTOR, CONF_DIRECTOR_ALL_ITEMS, CONTROL4_ENTITY_TYPE, DOMAIN
+from . import Control4Entity, get_items_of_category
+from .const import (
+    CONF_DIRECTOR,
+    CONF_DIRECTOR_ALL_ITEMS,
+    CONTROL4_ENTITY_TYPE,
+    DOMAIN,
+    is_relay_proxy,
+)
 from .director_utils import director_get_entry_variables
+from .lock import CONTROL4_CATEGORY as CONTROL4_LOCK_CATEGORY
 
 _LOGGER = logging.getLogger(__name__)
 
-# Control4 proxy types for different relay devices, excluding locks
-CONTROL4_RELAY_PROXY_TYPES = {
+# Names of known relay types. Other relays are supported too, see is_relay_proxy
+CONTROL4_RELAY_PROXY_NAMES = {
     "relaysingle_relay_c4": "Basic Relay",  # Generic relay that can be used for various purposes
     "cardaccess_wirelessrelay": "Wireless Relay",
     "relaysingle_electronicgate_c4": "Electronic Gate Relay",
+    "relaysingle_gasfireplaceswitch_c4": "Gas Fireplace Switch",
 }
 
 
@@ -32,11 +40,16 @@ async def async_setup_entry(
     entry_data = hass.data[DOMAIN][entry.entry_id]
     director_all_items = entry_data[CONF_DIRECTOR_ALL_ITEMS]
 
-    # Filter for relay devices, excluding lock relays which are handled by the lock platform
     relay_devices = [
-        item for item in director_all_items
-        if item.get("proxy") in CONTROL4_RELAY_PROXY_TYPES
+        item for item in director_all_items if is_relay_proxy(item.get("proxy"))
     ]
+    if not relay_devices:
+        return
+
+    # Exclude lock relays, which are handled by the lock platform
+    locks = await get_items_of_category(hass, entry, CONTROL4_LOCK_CATEGORY)
+    lock_ids = {item.get("id") for item in locks}
+    relay_devices = [item for item in relay_devices if item.get("id") not in lock_ids]
 
     entity_list = []
 
@@ -189,5 +202,5 @@ class Control4Switch(Control4Entity, SwitchEntity):
         """Return entity specific state attributes."""
         attrs = super().extra_state_attributes
         attrs["proxy_type"] = self._proxy_type
-        attrs["proxy_type_name"] = CONTROL4_RELAY_PROXY_TYPES.get(self._proxy_type, "Unknown")
+        attrs["proxy_type_name"] = CONTROL4_RELAY_PROXY_NAMES.get(self._proxy_type, "Unknown")
         return attrs 
