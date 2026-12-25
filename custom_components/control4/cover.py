@@ -38,10 +38,8 @@ _COVER_PROXY_SUBSTRINGS = (
 	"drap",
 )
 
-_GARAGE_PARENT_TYPE = 6
 _GARAGE_PROXY = "uibutton"
-_GARAGE_PARENT_NAME = "relay garage door controller"
-_GARAGE_PARENT_MODEL = "1-3 relays"
+_GARAGE_DRIVER_FILENAME = "garagedoor_relay_control.c4z"
 _GARAGE_STATE_VARIABLE = "STATE"
 _GARAGE_ICON_VARIABLE = "ICON"
 _GARAGE_ICON_DESCRIPTION_VARIABLE = "ICON_DESCRIPTION"
@@ -66,19 +64,19 @@ async def async_setup_entry(
 		p = proxy_value.lower()
 		return any(s in p for s in _COVER_PROXY_SUBSTRINGS)
 
-	def _is_garage_parent(item: dict[str, Any]) -> bool:
-		name = str(item.get("name", "")).lower()
-		model = str(item.get("model", "")).lower()
+	def _is_garage_uibutton(item: dict[str, Any]) -> bool:
+		if item.get("proxy") != _GARAGE_PROXY:
+			return False
+		protocol_filename = str(item.get("protocolFilename") or "").lower()
+		if protocol_filename == _GARAGE_DRIVER_FILENAME:
+			return True
+		parent = items_by_id.get(item.get("parentId"))
+		if not parent:
+			return False
 		return (
-			item.get("type") == _GARAGE_PARENT_TYPE
-			and item.get("proxy") == _GARAGE_PROXY
-			and _GARAGE_PARENT_NAME in name
-			and _GARAGE_PARENT_MODEL in model
+			parent.get("proxy") == _GARAGE_PROXY
+			and str(parent.get("filename") or "").lower() == _GARAGE_DRIVER_FILENAME
 		)
-
-	garage_parent_ids = {
-		item["id"] for item in all_items if item.get("id") and _is_garage_parent(item)
-	}
 
 	# Identify cover entities via proxy type heuristics
 	cover_items: list[dict[str, Any]] = [
@@ -94,8 +92,8 @@ async def async_setup_entry(
 		for item in all_items
 		if item.get("type") == CONTROL4_ENTITY_TYPE
 		and item.get("id")
-		and item.get("proxy") == _GARAGE_PROXY
-		and item.get("parentId") in garage_parent_ids
+		and item.get("parentId")
+		and _is_garage_uibutton(item)
 	]
 
 	entity_list: list[CoverEntity] = []
