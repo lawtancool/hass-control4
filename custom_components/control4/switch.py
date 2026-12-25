@@ -158,6 +158,10 @@ class Control4Switch(Control4Entity, SwitchEntity):
                 else:
                     _LOGGER.error("Unknown relay state %s", current_state)
                 await self._data_to_extra_state_attributes(data["relay_state"])
+            elif device == self._idx and "RelayState" in data:
+                # After a reconnect, the data is the variables of the item
+                self._extra_state_attributes["RelayState"] = data["RelayState"]
+                self._attr_is_on = data["RelayState"] == 1
 
         _LOGGER.debug("Message for device %s", device)
         self.async_write_ha_state()
