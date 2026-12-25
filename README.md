@@ -12,7 +12,7 @@ This integration supports:
 - fans
 - relay devices (as switches)
 - lock (only locks that are relay-based in Control4)
-- blinds/shades (as covers, stateless open/close/stop)
+- blinds/shades (as covers, with their position if the shade reports it to Control4)
 
 ## Installation
 
