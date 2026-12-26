@@ -6,17 +6,17 @@ import asyncio
 import logging
 from functools import cached_property
 from typing import Any
-from xml.parsers.expat import ExpatError
 import random
 
 from aiohttp import client_exceptions
 from pyControl4.account import C4Account
 from pyControl4.director import C4Director
-from pyControl4.error_handling import BadCredentials, InvalidCategory
+from pyControl4.error_handling import BadCredentials, C4Exception, InvalidCategory
 from pyControl4.websocket import C4Websocket
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import (
+    ATTR_ENTITY_ID,
     CONF_HOST,
     CONF_PASSWORD,
     CONF_TOKEN,
@@ -25,15 +25,14 @@ from homeassistant.const import (
     CONF_SCAN_INTERVAL,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers import aiohttp_client, device_registry as dr
+from homeassistant.core import ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, ServiceValidationError
+from homeassistant.helpers import aiohttp_client, config_validation as cv, device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.event import async_call_later
-from homeassistant.helpers.update_coordinator import (
-    CoordinatorEntity,
-    DataUpdateCoordinator,
-)
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
+import voluptuous as vol
 
 from .const import (
     CONF_ACCOUNT,
@@ -48,6 +47,7 @@ from .const import (
     CONF_CONTROLLER_UNIQUE_ID,
     CONF_DIRECTOR,
     CONF_DIRECTOR_ALL_ITEMS,
+    CONF_DIRECTOR_ALL_VARIABLES,
     CONF_DIRECTOR_MODEL,
     CONF_DIRECTOR_SW_VERSION,
     CONF_WEBSOCKET,
@@ -59,10 +59,16 @@ from .const import (
     DEFAULT_ALARM_VACATION_MODE,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    REFRESH_ATTEMPTS,
+    REFRESH_RETRY_SEC,
     RETRY_BACKOFF_MAX_SEC,
+    SERVICE_FIELD_COMMAND,
+    SERVICE_FIELD_ITEM_ID,
+    SERVICE_FIELD_PARAMS,
+    SERVICE_SEND_COMMAND,
     SCHEDULE_REFRESH_ADVANCE_SEC,
 )
-from .director_utils import director_get_entry_variables
+from .director_utils import director_get_all_variables
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -79,6 +85,24 @@ PLATFORMS = [
     Platform.COVER,
 ]
 
+SERVICE_SEND_COMMAND_SCHEMA = vol.Schema(
+    {
+        vol.Required(SERVICE_FIELD_COMMAND): vol.All(
+            cv.string, lambda value: value.strip(), vol.Length(min=1)
+        ),
+        vol.Optional(SERVICE_FIELD_PARAMS, default={}): dict,
+        vol.Optional(ATTR_ENTITY_ID): vol.All(
+            vol.Any(cv.entity_id, [cv.entity_id]),
+            lambda value: [value] if isinstance(value, str) else value,
+        ),
+        vol.Optional(SERVICE_FIELD_ITEM_ID): vol.All(
+            vol.Any(vol.Coerce(int), [vol.Coerce(int)]),
+            lambda value: [value] if isinstance(value, int) else value,
+        ),
+    },
+    extra=vol.ALLOW_EXTRA,
+)
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Control4 from a config entry."""
     hass.data.setdefault(DOMAIN, {})
@@ -88,6 +112,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await refresh_tokens(hass, entry)
     # Copy controller unique id from config to entry_data for use by entities
     entry_data[CONF_CONTROLLER_UNIQUE_ID] = config[CONF_CONTROLLER_UNIQUE_ID]
+    entry_data["config_entry_id"] = entry.entry_id
 
     # Add Control4 controller to device registry
     try:
@@ -125,18 +150,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryNotReady(exception) from exception
     entry_data[CONF_DIRECTOR_ALL_ITEMS] = director_all_items
 
+    # Get the variables of all items at once for platforms to use
     try:
+        all_variables = await director_get_all_variables(hass, entry)
+    except (
+        client_exceptions.ClientError,
+        asyncio.TimeoutError,
+        C4Exception,
+        ValueError,
+    ) as exception:
+        # Only show the type, since the message can contain the whole response
+        raise ConfigEntryNotReady(
+            f"Could not get variables from the Director ({type(exception).__name__})"
+        ) from exception
+
+    # The UI configuration is only available on OS 3 and later
+    entry_data[CONF_UI_CONFIGURATION] = None
+    if int(entry_data[CONF_DIRECTOR_SW_VERSION].split(".")[0]) >= 3:
         entry_data[CONF_UI_CONFIGURATION] = await entry_data[
             CONF_DIRECTOR
         ].get_ui_configuration()
-    except ExpatError:
-        # Some controllers return a non-XML error page for this optional API.
-        # Only room media players use it; allow other platforms to initialize.
-        entry_data[CONF_UI_CONFIGURATION] = {"experiences": []}
-        _LOGGER.warning(
-            "Control4 UI configuration returned malformed XML; "
-            "room media players cannot be discovered. Continuing other platforms."
-        )
 
     # Load options from config entry
     entry_data[CONF_SCAN_INTERVAL] = entry.options.get(
@@ -170,7 +203,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry_data[CONF_CONFIG_LISTENER] = entry.add_update_listener(update_listener)
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if not hass.services.has_service(DOMAIN, SERVICE_SEND_COMMAND):
+        async def async_send_command_service(
+            call: ServiceCall,
+        ) -> ServiceResponse:
+            return await _async_handle_send_command(hass, call)
+
+        hass.services.async_register(
+            DOMAIN,
+            SERVICE_SEND_COMMAND,
+            async_send_command_service,
+            schema=SERVICE_SEND_COMMAND_SCHEMA,
+            supports_response=SupportsResponse.OPTIONAL,
+        )
+
+    entry_data[CONF_DIRECTOR_ALL_VARIABLES] = all_variables
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    finally:
+        # They are out of date from here on, since entities get updates by websocket
+        del entry_data[CONF_DIRECTOR_ALL_VARIABLES]
 
     return True
 
@@ -187,9 +239,90 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id)
+        if (
+            not hass.data[DOMAIN]
+            and hass.services.has_service(DOMAIN, SERVICE_SEND_COMMAND)
+        ):
+            hass.services.async_remove(DOMAIN, SERVICE_SEND_COMMAND)
         _LOGGER.debug("Unloaded entry for %s", entry.entry_id)
 
     return unload_ok
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Allow deleting a device only if it is no longer in Control4."""
+    if entry.state is not ConfigEntryState.LOADED:
+        return False
+    items = hass.data[DOMAIN][entry.entry_id][CONF_DIRECTOR_ALL_ITEMS]
+    item_ids = {str(item["id"]) for item in items}
+    # The controller's identifier is not a number, so it can never be deleted
+    return all(
+        domain == DOMAIN and identifier.isdecimal() and identifier not in item_ids
+        for domain, identifier in device_entry.identifiers
+    )
+
+
+def _get_director(hass: HomeAssistant, config_entry_id: str | None = None) -> C4Director:
+    """Get a Control4 director, auto-resolving when only one exists."""
+    domain_data = hass.data.get(DOMAIN, {})
+    if config_entry_id:
+        entry_data = domain_data.get(config_entry_id, {})
+    elif len(domain_data) == 1:
+        entry_data = next(iter(domain_data.values()))
+    else:
+        raise ServiceValidationError(
+            "No Control4 entries loaded" if not domain_data
+            else "Multiple Control4 entries; use entity_id targeting"
+        )
+    director = entry_data.get(CONF_DIRECTOR)
+    if director is None:
+        raise ServiceValidationError("Control4 director is unavailable")
+    return director
+
+
+def _resolve_entity_target(hass: HomeAssistant, entity_id: str) -> tuple[C4Director, int]:
+    """Resolve entity_id to (director, item_id)."""
+    entity_entry = er.async_get(hass).async_get(entity_id)
+    if entity_entry is None or not entity_entry.config_entry_id:
+        raise ServiceValidationError(f"{entity_id}: not a Control4 entity")
+
+    state = hass.states.get(entity_id)
+    if state is None:
+        raise ServiceValidationError(f"{entity_id}: state unavailable")
+
+    try:
+        item_id = int(state.attributes["item id"])
+    except (KeyError, TypeError, ValueError):
+        raise ServiceValidationError(f"{entity_id}: missing or invalid item id") from None
+
+    return _get_director(hass, entity_entry.config_entry_id), item_id
+
+
+async def _async_handle_send_command(
+    hass: HomeAssistant, call: ServiceCall
+) -> ServiceResponse:
+    command = call.data[SERVICE_FIELD_COMMAND]
+
+    params = call.data.get(SERVICE_FIELD_PARAMS, {})
+    entity_ids = call.data.get(ATTR_ENTITY_ID, [])
+    item_ids = call.data.get(SERVICE_FIELD_ITEM_ID, [])
+
+    if entity_ids:
+        targets = [_resolve_entity_target(hass, eid) for eid in entity_ids]
+    elif item_ids:
+        director = _get_director(hass)
+        targets = [(director, iid) for iid in item_ids]
+    else:
+        raise ServiceValidationError("One of entity_id or item_id must be provided")
+
+    for director, item_id in targets:
+        await director.send_command(item_id, command, params)
+
+    if call.return_response:
+        return {"sent_count": len(targets)}
+    return None
 
 
 async def update_listener(hass, config_entry):
@@ -292,7 +425,12 @@ async def refresh_tokens(hass: HomeAssistant, entry: ConfigEntry):
 
 
 class C4WebsocketConnectionTracker:
-    """Object that provides callables to manually refresh entity states if the Control4 Websocket is disconnected/reconnected."""
+    """Object that provides callables to manually refresh entity states if the Control4 Websocket is disconnected/reconnected.
+
+    pyControl4 does the reconnecting. It keeps a list of callbacks per item id
+    (`C4Websocket.item_callbacks`), so each one is called on its own, and one failing never
+    stops the rest.
+    """
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         """Initialize the state of the connection tracker object."""
@@ -301,29 +439,59 @@ class C4WebsocketConnectionTracker:
 
         self._was_disconnected = False
 
+    def _callbacks(self):
+        """Every (item id, callback) pair registered on the websocket, list or single."""
+        entry_data = self.hass.data.get(DOMAIN, {}).get(self.entry.entry_id)
+        if not entry_data or CONF_WEBSOCKET not in entry_data:
+            return []
+        pairs = []
+        for item_id, callbacks in list(entry_data[CONF_WEBSOCKET].item_callbacks.items()):
+            if callable(callbacks):
+                callbacks = [callbacks]
+            for callback in list(callbacks):
+                pairs.append((item_id, callback))
+        return pairs
+
     async def connect_callback(self) -> None:
         """Manually refresh entity states when the Websocket is reconnected after a connection drop."""
         if not self._was_disconnected:
             return
 
-        _LOGGER.info("Websocket connection to Control4 reestablished")
+        _LOGGER.warning("Websocket connection to Control4 reestablished")
+        self._was_disconnected = False
 
         # Refresh state of entities so they are not unavailable anymore
-        item_callbacks = self.hass.data[DOMAIN][self.entry.entry_id][
-            CONF_WEBSOCKET
-        ].item_callbacks
-        for item_id, callback in item_callbacks.items():
-            item_attributes = await director_get_entry_variables(
-                self.hass, self.entry, item_id
-            )
+        for attempt in range(1, REFRESH_ATTEMPTS + 1):
+            try:
+                variables = await director_get_all_variables(self.hass, self.entry)
+                break
+            except Exception as exc:  # noqa: BLE001
+                # Only log the type, since the message can contain the whole response
+                _LOGGER.warning(
+                    "Could not refresh Control4 entities after reconnecting (%s), attempt %s of %s",
+                    type(exc).__name__,
+                    attempt,
+                    REFRESH_ATTEMPTS,
+                )
+            await asyncio.sleep(REFRESH_RETRY_SEC)
+            # Lost again, so the next reconnect will refresh them
+            if self._was_disconnected:
+                return
+        else:
+            return
+        if self._was_disconnected:
+            return
+
+        for item_id, callback in self._callbacks():
             message = {
                 "evtName": "OnDataToUI",
                 "iddevice": item_id,
-                "data": item_attributes,
+                "data": variables.get(item_id, {}),
             }
-            await callback(item_id, message)
-
-        self._was_disconnected = False
+            try:
+                await callback(item_id, message)
+            except Exception:  # noqa: BLE001
+                _LOGGER.warning("Control4 item %s refresh callback failed", item_id, exc_info=True)
 
     async def disconnect_callback(self) -> None:
         """Detect a Websocket connection loss."""
@@ -332,12 +500,12 @@ class C4WebsocketConnectionTracker:
         )
         self._was_disconnected = True
 
-        # Set all entities to unavailable
-        item_callbacks = self.hass.data[DOMAIN][self.entry.entry_id][
-            CONF_WEBSOCKET
-        ].item_callbacks
-        for item_id, callback in item_callbacks.items():
-            await callback(item_id, False)
+        # Set all entities to unavailable, each on its own
+        for item_id, callback in self._callbacks():
+            try:
+                await callback(item_id, False)
+            except Exception:  # noqa: BLE001
+                _LOGGER.warning("Control4 item %s unavailable callback failed", item_id, exc_info=True)
 
 
 class RefreshTokensObject:
@@ -470,12 +638,16 @@ class Control4Entity(Entity):
     @cached_property
     def device_info(self) -> DeviceInfo:
         """Return info of parent Control4 device of entity."""
+        controller = dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, self._controller_unique_id),
+            self.entry_data["config_entry_id"],
+        )
         return DeviceInfo(
             identifiers={(DOMAIN, str(self._device_id))},
             manufacturer=self._device_manufacturer,
             model=self._device_model,
             name=self._device_name,
-            via_device=(DOMAIN, self._controller_unique_id),
+            via_device_id=controller.id if controller else None,
             suggested_area=self._device_area,
         )
 
@@ -520,12 +692,16 @@ class Control4CoordinatorEntity(CoordinatorEntity[Any]):
     @cached_property
     def device_info(self) -> DeviceInfo:
         """Return info of parent Control4 device of entity."""
+        controller = dr.async_get(self.hass).async_get_device_by_identifier(
+            (DOMAIN, self._controller_unique_id),
+            self.entry_data["config_entry_id"],
+        )
         return DeviceInfo(
             identifiers={(DOMAIN, str(self._device_id))},
             manufacturer=self._device_manufacturer,
             model=self._device_model,
             name=self._device_name,
-            via_device=(DOMAIN, self._controller_unique_id),
+            via_device_id=controller.id if controller else None,
             suggested_area=self._device_area,
         )
 

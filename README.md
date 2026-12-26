@@ -1,6 +1,18 @@
 # hass-control4
 
-This custom integration for Home Assistant allows control of Control4 lights, locks (only locks that are relay-based in Control4), alarm control panels, door/window/motion sensors (as binary sensors), thermostats, fans, relay devices (as switches), and blinds/shades (as covers, stateless open/close/stop).
+This custom integration for Home Assistant allows control of Control4 devices.
+
+It builds on the official Control4 integration by including **instant device state updates** and **additional supported device types**.
+
+This integration supports:
+- light
+- alarm control panel
+- door/window/motion sensors (as binary sensors)
+- thermostats
+- fans
+- relay devices (as switches)
+- lock (only locks that are relay-based in Control4)
+- blinds/shades (as covers, stateless open/close/stop)
 
 ## Installation
 
@@ -18,38 +30,98 @@ If you are using an alarm control panel, you must go to Home Assistant -> Config
 
 In the dialog that appears, choose the Control4 alarm arming modes that you want to correspond to each Home Assistant arming mode. For example, a DSC alarm system uses "Stay" as the "Alarm arm home mode name", and "Away" as the "Alarm arm away mode name". If your alarm system does not use one of the mode names, select `(not set)`. Once you click submit on the dialog, Home Assistant will be able to arm your alarm control panel and detect its state.
 
-### Alarm-zone sensors
+### Alarm zone sensors
 
-Some alarm drivers expose zones through the security panel without creating separate
-items in Control4's sensors category. These zones are also discovered as read-only
-binary sensors, disabled by default to avoid duplicating existing sensors. Enable
-only the additional zones you need from the integration's entity list in Home
-Assistant. Their names come from the panel; IDs remain stable when names change.
+Some alarm drivers have zones that are not in Control4's list of sensors, like a vibration or motion zone that is only wired to the alarm panel. Each zone of a security panel is added as a binary sensor, disabled by default, since many of them already have a sensor. To use one, enable it in the entity list of the integration.
 
-Enabled zones use live events and a shared five-second refresh per panel. Missing
-or unreadable states are unavailable, rather than reported as closed or clear.
-Zone types that the driver does not identify as motion retain a generic binary
-sensor class; they can be customized in Home Assistant.
+A zone is on when the panel says it is open. It is unavailable when the panel can't be read or doesn't give its state.
 
-### Older controller compatibility
+## Sending Control4 commands
 
-Some controllers, including OS 2.10.6, return malformed XML from the optional UI
-configuration endpoint. Setup logs a warning and continues loading the other
-platforms. Room media players cannot be discovered without that endpoint.
+The `control4.send_command` action sends any command to a Control4 device. This is useful for devices and features that this integration does not support yet.
 
-### Regression checks
+| Field | Required | Description |
+|---|---|---|
+| `command` | Yes | Name of the command, exactly as Control4 spells it. |
+| `params` | No | Parameters of the command, as `NAME: value` pairs. |
+| `entity_id` | One of these | One or more Control4 entities. |
+| `item_id` | One of these | One or more Control4 item IDs, for devices without an entity. |
 
-Run the focused checks with Python 3.12 or later:
+If you set both `entity_id` and `item_id`, only `entity_id` is used.
 
-```sh
-python tests/test_legacy_setup.py
-python tests/test_alarm_zones.py
+For example, to ramp a light to 50% over 2 seconds (`TIME` is in milliseconds):
+
+```yaml
+action: control4.send_command
+data:
+  entity_id: light.kitchen
+  command: RAMP_TO_LEVEL
+  params:
+    LEVEL: 50
+    TIME: 2000
 ```
 
-These dependency-free checks execute the relevant integration functions against
-Home Assistant/Director test doubles. They cover startup fallback, zone discovery,
-unknown states, event isolation, disconnect/recovery, and listener cleanup; they
-do not replace an integration test inside a running Home Assistant installation.
+Some commands have no parameters. To send one to several items at once:
+
+```yaml
+action: control4.send_command
+data:
+  item_id:
+    - 255
+    - 256
+  command: ROOM_OFF
+```
+
+### Finding a command and its parameters
+
+You can look these up in Composer (Home Edition works):
+
+1. In the programming view, create programming that does what you want.
+2. Copy that programming and paste it into a text editor. It is pasted as XML.
+3. Use the values from the XML in the action, as shown below.
+
+| In the XML | In the action |
+|---|---|
+| `<DeviceID>` | `item_id` |
+| `<command>` | `command` |
+| `<name>` of each `<param>` | Name in `params` |
+| `<static>` of each `<param>` | Value in `params` |
+
+For example, this sets the color of a keypad button's LED:
+
+```xml
+<DeviceID>832</DeviceID>
+...
+<devicecommand owneridtype="device" owneriditem="0">
+    <command>KEYPAD_BUTTON_COLOR</command>
+    <params>
+        <param>
+            <name>CURRENT_COLOR</name>
+            <value type="STRING"><static>ff0000</static></value>
+        </param>
+        <param>
+            <name>BUTTON_ID</name>
+            <value type="INTEGER"><static>0</static></value>
+        </param>
+    </params>
+</devicecommand>
+```
+
+It becomes:
+
+```yaml
+action: control4.send_command
+data:
+  item_id: 832
+  command: KEYPAD_BUTTON_COLOR
+  params:
+    CURRENT_COLOR: "ff0000"
+    BUTTON_ID: 0
+```
+
+Put quotes around colors, since YAML reads a value like `000000` as a number.
+
+If a device has an entity, you can also find its item ID in the `item id` attribute of the entity, under Developer tools -> States.
 
 ## Disclaimer
 

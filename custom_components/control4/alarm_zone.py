@@ -1,14 +1,21 @@
-"""Expose Control4 alarm zones as optional, read-only binary sensors."""
+"""Control4 alarm zones as optional binary sensors.
 
+Some alarm drivers only list zones in the setup of the security panel, without an item in
+the sensors category for each one.
+"""
 from __future__ import annotations
 
 from datetime import timedelta
 import logging
+from typing import Any
 
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
@@ -16,6 +23,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .const import (
+    ALARM_ZONE_SCAN_INTERVAL_SEC,
     CONF_CONTROLLER_UNIQUE_ID,
     CONF_DIRECTOR,
     CONF_DIRECTOR_ALL_ITEMS,
@@ -26,153 +34,185 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
+CONTROL4_PANEL_PROXY = "securitypanel"
+CONTROL4_MOTION_ZONE_TYPE = 5
 
-def zone_rows(setup):
-    """Index valid zone records; a missing state must never mean clear."""
-    rows = setup.get("panel_setup", {}).get("all_zones", {}).get("zone_info", [])
-    if rows is None:
+
+def parse_zones(setup: Any) -> dict[int, dict[str, Any]]:
+    """Return the zones in the setup of a security panel, by zone id."""
+    try:
+        rows = setup["panel_setup"]["all_zones"]["zone_info"]
+    except (KeyError, TypeError):
         return {}
+    # A single zone is not in a list
     if isinstance(rows, dict):
         rows = [rows]
-    result = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
+
+    zones = {}
+    for row in rows or []:
         try:
-            zone_id = int(row["id"])
-        except (KeyError, ValueError, TypeError):
-            continue
-        result[zone_id] = dict(row)
-    return result
+            zones[int(row["id"])] = dict(row)
+        except (KeyError, TypeError, ValueError):
+            _LOGGER.debug("Skipping unknown alarm zone: %s", row)
+    return zones
 
 
-def zone_open(row):
-    """Keep unknown states unavailable instead of treating them as closed."""
-    value = row.get("open") if row else None
-    return value if isinstance(value, bool) else None
-
-
-def zone_event(message, zone_id):
-    """Return a matching zone's explicit state without modifying the event."""
-    if not isinstance(message, dict) or message.get("evtName") != "OnDataToUI":
-        return None
+def parse_zone_event(message: dict[str, Any]) -> tuple[int, bool] | None:
+    """Return the zone id and whether it is open, if a message has the state of a zone."""
     data = message.get("data")
-    if not isinstance(data, dict) or not isinstance(data.get("zone_state"), dict):
+    zone = data.get("zone_state") if isinstance(data, dict) else None
+    if not isinstance(zone, dict) or not isinstance(zone.get("is_open"), bool):
         return None
-    zone = data["zone_state"]
     try:
-        matches = int(zone.get("id")) == zone_id
-    except (ValueError, TypeError):
+        return int(zone["id"]), zone["is_open"]
+    except (KeyError, TypeError, ValueError):
         return None
-    value = zone.get("is_open")
-    return value if matches and isinstance(value, bool) else None
 
 
-async def async_setup_alarm_zones(hass, entry, async_add_entities):
-    """Discover zones independently of the standalone sensors category."""
-    entry_data = hass.data[DOMAIN][entry.entry_id]
-    panels = {
-        item["id"]: item
-        for item in entry_data[CONF_DIRECTOR_ALL_ITEMS]
-        if item.get("type") == CONTROL4_ENTITY_TYPE
-        and item.get("proxy") == "securitypanel"
-    }
-    entities = []
-    for panel_id, panel in panels.items():
+class Control4AlarmZoneCoordinator(DataUpdateCoordinator[dict[int, dict[str, Any]]]):
+    """Keep the zones of one security panel, for all of its zone entities.
 
-        async def refresh(panel_id=panel_id):
-            try:
-                setup = await entry_data[CONF_DIRECTOR].get_item_setup(panel_id)
-                return zone_rows(setup)
-            except Exception as error:
-                # This optional platform must not prevent standalone sensors loading.
-                raise UpdateFailed("Unable to read Control4 alarm zones") from error
+    Zones are updated by websocket. The panel is also read regularly while any zone is
+    enabled, since a missed update would otherwise leave a zone in the wrong state.
+    """
 
-        coordinator = DataUpdateCoordinator(
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        entry_data: dict[str, Any],
+        panel: dict[str, Any],
+    ) -> None:
+        """Initialize the coordinator of a security panel."""
+        super().__init__(
             hass,
             _LOGGER,
-            name=f"Control4 panel {panel_id} zones",
-            update_method=refresh,
-            update_interval=timedelta(seconds=5),
+            config_entry=entry,
+            name=f"Control4 security panel {panel['id']} zones",
+            update_interval=timedelta(seconds=ALARM_ZONE_SCAN_INTERVAL_SEC),
         )
-        await coordinator.async_refresh()
-        if not coordinator.last_update_success:
-            continue
-        for zone_id, zone in coordinator.data.items():
-            entities.append(
-                Control4AlarmZone(coordinator, entry_data, panel, zone_id, zone)
+        self._entry_data = entry_data
+        self._panel_id = panel["id"]
+        self._item_ids = {panel["id"], panel["parentId"]}
+        self.connected = True
+
+    async def _async_update_data(self) -> dict[int, dict[str, Any]]:
+        """Read the zones from the security panel."""
+        try:
+            # Get the director each time, since it is replaced when the token is refreshed
+            setup = await self._entry_data[CONF_DIRECTOR].get_item_setup(self._panel_id)
+        except Exception as exception:
+            # Only show the type, since the message can contain the whole response
+            raise UpdateFailed(
+                f"Could not read alarm zones ({type(exception).__name__})"
+            ) from exception
+        return parse_zones(setup)
+
+    def subscribe(self) -> None:
+        """Register for the websocket updates of the panel."""
+        for item_id in self._item_ids:
+            self._entry_data[CONF_WEBSOCKET].add_item_callback(
+                item_id, self._update_callback
             )
-    async_add_entities(entities)
+
+    def unsubscribe(self) -> None:
+        """Unregister from the websocket updates of the panel."""
+        for item_id in self._item_ids:
+            self._entry_data[CONF_WEBSOCKET].remove_item_callback(
+                item_id, self._update_callback
+            )
+
+    async def _update_callback(self, device: int, message: Any) -> None:
+        """Update a zone after receiving a websocket update."""
+        # Message will be False when a websocket disconnect is detected
+        if message is False:
+            self.connected = False
+            self.async_update_listeners()
+            return
+
+        if not self.connected:
+            # Zones can have changed while disconnected
+            self.connected = True
+            await self.async_request_refresh()
+
+        if (event := parse_zone_event(message)) is None:
+            return
+        zone_id, is_open = event
+        zones = self.data or {}
+        zone = {**zones.get(zone_id, {"id": zone_id}), "open": is_open}
+        # Not async_set_updated_data, which would postpone the next read of the panel
+        self.data = {**zones, zone_id: zone}
+        self.async_update_listeners()
 
 
-class Control4AlarmZone(CoordinatorEntity, BinarySensorEntity):
-    """An alarm-zone state, with live events and periodic resynchronization."""
+async def async_setup_alarm_zones(
+    hass: HomeAssistant, entry: ConfigEntry, async_add_entities
+) -> None:
+    """Set up a binary sensor for each zone of each security panel."""
+    entry_data = hass.data[DOMAIN][entry.entry_id]
+    panels = [
+        item
+        for item in entry_data[CONF_DIRECTOR_ALL_ITEMS]
+        if item.get("type") == CONTROL4_ENTITY_TYPE
+        and item.get("proxy") == CONTROL4_PANEL_PROXY
+    ]
 
-    # Some zones already have standalone sensors. Users enable only the extras needed.
+    for panel in panels:
+        coordinator = Control4AlarmZoneCoordinator(hass, entry, entry_data, panel)
+        # Zones are optional, so the other sensors are set up even if this fails
+        await coordinator.async_refresh()
+        if not coordinator.last_update_success or not coordinator.data:
+            continue
+
+        coordinator.subscribe()
+        entry.async_on_unload(coordinator.unsubscribe)
+        async_add_entities(
+            Control4AlarmZone(coordinator, entry_data, panel, zone_id)
+            for zone_id in coordinator.data
+        )
+
+
+class Control4AlarmZone(
+    CoordinatorEntity[Control4AlarmZoneCoordinator], BinarySensorEntity
+):
+    """Control4 alarm zone entity."""
+
+    # Many zones already have an entity from the sensors category
     _attr_entity_registry_enabled_default = False
 
-    def __init__(self, coordinator, entry_data, panel, zone_id, zone):
+    def __init__(
+        self,
+        coordinator: Control4AlarmZoneCoordinator,
+        entry_data: dict[str, Any],
+        panel: dict[str, Any],
+        zone_id: int,
+    ) -> None:
+        """Initialize Control4 alarm zone entity."""
         super().__init__(coordinator)
-        self._entry_data = entry_data
-        self._panel = panel
         self._zone_id = zone_id
+        zone = coordinator.data[zone_id]
         self._attr_name = zone.get("name") or f"Zone {zone_id}"
-        self._attr_unique_id = f"{entry_data[CONF_CONTROLLER_UNIQUE_ID]}_panel_{panel['id']}_zone_{zone_id}"
-        self._attr_device_info = {"identifiers": {(DOMAIN, str(panel["parentId"]))}}
+        # Zones can be renamed, so the name is not part of the unique id
+        self._attr_unique_id = (
+            f"{entry_data[CONF_CONTROLLER_UNIQUE_ID]}_panel_{panel['id']}_zone_{zone_id}"
+        )
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, str(panel["parentId"]))}
+        )
         self._attr_extra_state_attributes = {
             "alarm_zone_id": zone_id,
-            "control4_panel_id": panel["id"],
             "zone_type": zone.get("type"),
         }
-        if zone.get("type") == 5:
+        if zone.get("type") == CONTROL4_MOTION_ZONE_TYPE:
             self._attr_device_class = BinarySensorDeviceClass.MOTION
-        self._callback_ids = {panel["id"], panel["parentId"]}
 
     @property
-    def is_on(self):
-        return zone_open((self.coordinator.data or {}).get(self._zone_id))
+    def is_on(self) -> bool | None:
+        """Return true if the zone is open."""
+        is_open = self.coordinator.data.get(self._zone_id, {}).get("open")
+        return is_open if isinstance(is_open, bool) else None
 
     @property
-    def available(self):
-        return super().available and self.is_on is not None
-
-    async def async_added_to_hass(self):
-        await super().async_added_to_hass()
-        websocket = self._entry_data[CONF_WEBSOCKET]
-        for item_id in self._callback_ids:
-            await self.hass.async_add_executor_job(
-                websocket.add_item_callback, item_id, self._zone_callback
-            )
-
-    async def async_will_remove_from_hass(self):
-        websocket = self._entry_data[CONF_WEBSOCKET]
-        for item_id in self._callback_ids:
-            websocket.remove_item_callback(item_id, self._zone_callback)
-        await super().async_will_remove_from_hass()
-
-    async def _zone_callback(self, device, message):
-        if message is False:
-            self.coordinator.async_set_update_error(
-                UpdateFailed("Control4 disconnected")
-            )
-            return
-        state = zone_event(message, self._zone_id)
-        if state is None:
-            return
-        # A single fresh event must not revive stale sibling zones after a failure.
-        rows = (
-            dict(self.coordinator.data or {})
-            if self.coordinator.last_update_success
-            else {}
-        )
-        rows[self._zone_id] = {
-            **rows.get(self._zone_id, {}),
-            "id": self._zone_id,
-            "open": state,
-        }
-        if self.coordinator.last_update_success:
-            # Keep the periodic resync deadline: push updates must not postpone it.
-            self.coordinator.data = rows
-            self.coordinator.async_update_listeners()
-        else:
-            self.coordinator.async_set_updated_data(rows)
+    def available(self) -> bool:
+        """Return false if the state of the zone is not known, instead of showing it as closed."""
+        return super().available and self.coordinator.connected and self.is_on is not None

@@ -104,6 +104,9 @@ class Control4Lock(Control4Entity, LockEntity):  # type: ignore[misc]
                 else:
                     _LOGGER.error("Unkonwn relay state %s", current_state)
                 await self._data_to_extra_state_attributes(data["relay_state"])
+            elif device == self._idx and "RelayState" in data:
+                # After a reconnect, the data is the variables of the item
+                self._extra_state_attributes["RelayState"] = data["RelayState"]
 
         _LOGGER.debug("Message for device %s", device)
         self.async_write_ha_state()
