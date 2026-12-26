@@ -453,12 +453,17 @@ class C4WebsocketConnectionTracker:
         return pairs
 
     async def connect_callback(self) -> None:
-        """Manually refresh entity states when the Websocket is reconnected after a connection drop."""
-        if not self._was_disconnected:
-            return
+        """Manually refresh entity states when the Websocket is reconnected.
 
-        _LOGGER.warning("Websocket connection to Control4 reestablished")
-        self._was_disconnected = False
+        This is after a connection drop, or after connecting again with a new token. Updates
+        are missed in both cases.
+        """
+        if self._was_disconnected:
+            _LOGGER.warning("Websocket connection to Control4 reestablished")
+            self._was_disconnected = False
+        elif not self._callbacks():
+            # First connection, before any entities are added
+            return
 
         # Refresh state of entities so they are not unavailable anymore
         for attempt in range(1, REFRESH_ATTEMPTS + 1):
