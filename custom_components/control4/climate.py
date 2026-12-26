@@ -260,15 +260,17 @@ class Control4Climate(Control4Entity, ClimateEntity):  # type: ignore[misc]
     @property
     def hvac_action(self) -> HVACAction | None:  # type: ignore[override]
         """Returns current HVAC action."""
-        hvac_state = self._extra_state_attributes.get(ATTR_HVAC_STATE, "")
+        hvac_state = self._extra_state_attributes.get(ATTR_HVAC_STATE) or ""
         if "Cool" in hvac_state:
             return HVACAction.COOLING
         if "Heat" in hvac_state:
             return HVACAction.HEATING
-        fan_state = self._extra_state_attributes.get(ATTR_FAN_STATE, "")
+        fan_state = self._extra_state_attributes.get(ATTR_FAN_STATE) or ""
         if "on" in fan_state.lower():
             return HVACAction.FAN
-        return HVACAction.OFF
+        if self.hvac_mode == HVACMode.OFF:
+            return HVACAction.OFF
+        return HVACAction.IDLE
 
     @property
     def hvac_mode(self) -> HVACMode | None:  # type: ignore[override]
