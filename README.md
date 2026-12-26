@@ -30,6 +30,12 @@ If you are using an alarm control panel, you must go to Home Assistant -> Config
 
 In the dialog that appears, choose the Control4 alarm arming modes that you want to correspond to each Home Assistant arming mode. For example, a DSC alarm system uses "Stay" as the "Alarm arm home mode name", and "Away" as the "Alarm arm away mode name". If your alarm system does not use one of the mode names, select `(not set)`. Once you click submit on the dialog, Home Assistant will be able to arm your alarm control panel and detect its state.
 
+### Alarm zone sensors
+
+Some alarm drivers have zones that are not in Control4's list of sensors, like a vibration or motion zone that is only wired to the alarm panel. Each zone of a security panel is added as a binary sensor, disabled by default, since many of them already have a sensor. To use one, enable it in the entity list of the integration.
+
+A zone is on when the panel says it is open. It is unavailable when the panel can't be read or doesn't give its state.
+
 ## Sending Control4 commands
 
 The `control4.send_command` action sends any command to a Control4 device. This is useful for devices and features that this integration does not support yet.
