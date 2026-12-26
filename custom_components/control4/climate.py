@@ -238,6 +238,9 @@ class Control4Climate(Control4Entity, ClimateEntity):  # type: ignore[misc]
     def fan_modes(self) -> list[str] | None:  # type: ignore[override]
         """Returns current fan modes supported."""
         fan_modes = self._extra_state_attributes.get(ATTR_FAN_MODES_LIST)
+        # The list is empty on thermostats without a fan
+        if fan_modes == "":
+            return None
         if fan_modes:
             control4_fan_modes = fan_modes.split(",")
             # Only include mapped Home Assistant fan modes
@@ -385,10 +388,11 @@ class Control4Climate(Control4Entity, ClimateEntity):  # type: ignore[misc]
         """Flag supported features."""
         features = (
             ClimateEntityFeature.TARGET_TEMPERATURE
-            | ClimateEntityFeature.FAN_MODE
             | ClimateEntityFeature.TARGET_TEMPERATURE_RANGE
             | ClimateEntityFeature.PRESET_MODE
         )
+        if self.fan_modes:
+            features |= ClimateEntityFeature.FAN_MODE
         return features
 
     async def async_set_hvac_mode(self, hvac_mode) -> None:
