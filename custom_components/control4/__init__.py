@@ -83,6 +83,7 @@ PLATFORMS = [
     Platform.FAN,
     Platform.CLIMATE,
     Platform.COVER,
+    Platform.SCENE,
 ]
 
 SERVICE_SEND_COMMAND_SCHEMA = vol.Schema(
