@@ -13,6 +13,13 @@ This integration supports:
 - relay devices (as switches)
 - lock (only locks that are relay-based in Control4)
 - blinds/shades (as covers, stateless open/close/stop)
+- Advanced Lighting scenes
+
+## Advanced Lighting scenes
+
+Use `scene.turn_on` to activate a scene programmed in Composer. The Director applies the programmed lighting levels and ramp times. Home Assistant shows when it last activated the scene. This timestamp does not indicate whether the lights still match the scene.
+
+Generated toggle companions are filtered by pyControl4. Reload the integration after adding or renaming scenes in Composer.
 
 ## Installation
 
